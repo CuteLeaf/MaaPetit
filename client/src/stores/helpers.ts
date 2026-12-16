@@ -116,6 +116,15 @@ export const sanitizeOptionValue = (
     return null;
   }
 
+  if (
+    optionKey === 'AutoRecovery_CustomMovement' &&
+    optionDef.type === 'select' &&
+    value.type === 'switch'
+  ) {
+    const defaultCase = optionDef.default_case || optionDef.cases[0]?.name || '';
+    return { type: 'select', caseName: defaultCase };
+  }
+
   const expectedType = optionDef.type || 'select';
   if (value.type !== expectedType) {
     warn?.(

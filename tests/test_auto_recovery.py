@@ -426,3 +426,107 @@ class AutoRecoveryPhoneTests(TestCase):
             self.assertFalse(auto_recovery.return_to_own_planet(runtime))
         runtime.click.assert_not_called()
         self.assertIn("等待「回家」超时", runtime.log.call_args.args[0])
+
+    def test_in_place_flow_skips_visit_and_return_and_moves_directly(self):
+        runtime = self.make_runtime([])
+        events = Mock()
+        events.attach_mock(runtime.hold_key, "hold_key")
+        events.attach_mock(runtime.sleep, "sleep")
+        steps = [["forward", "1.25"], ["off", "bad"], ["wait", "0.01"], ["left", "30"]]
+        argv = SimpleNamespace(custom_action_param=json.dumps({
+            "flow": "in_place_move", "movements": json.dumps(steps),
+        }))
+        with (
+            patch.object(auto_recovery, "Runtime", return_value=runtime),
+            patch.object(auto_recovery, "request_recovery_planet_visit") as visit,
+            patch.object(auto_recovery, "return_to_own_planet") as home,
+        ):
+            action = auto_recovery.AutoRecoveryAction()
+            self.assertTrue(action.run.__wrapped__(action, None, argv))
+        visit.assert_not_called()
+        home.assert_not_called()
+        runtime.press_key.assert_not_called()
+        runtime.click.assert_not_called()
+        runtime.capture.assert_not_called()
+        runtime.ocr.assert_not_called()
+        self.assertEqual(events.mock_calls, [
+            call.hold_key("forward", 1.25), call.sleep(0.01), call.hold_key("left", 30),
+        ])
+        self.assertIn("自动复位：已完成原地移动。", [c.args[0] for c in runtime.log.call_args_list])
+
+    def test_visit_return_flow_keeps_existing_order_without_in_place_move(self):
+        runtime = self.make_runtime([])
+        events = Mock()
+        visit = Mock(return_value=True)
+        home = Mock(return_value=True)
+        events.attach_mock(visit, "visit")
+        events.attach_mock(home, "home")
+        events.attach_mock(runtime.hold_key, "hold_key")
+        argv = SimpleNamespace(custom_action_param=json.dumps({
+            "flow": "visit_return_move", "movements": json.dumps([["forward", "1"]]),
+        }))
+        with (
+            patch.object(auto_recovery, "Runtime", return_value=runtime),
+            patch.object(auto_recovery, "request_recovery_planet_visit", visit),
+            patch.object(auto_recovery, "return_to_own_planet", home),
+        ):
+            action = auto_recovery.AutoRecoveryAction()
+            self.assertTrue(action.run.__wrapped__(action, None, argv))
+        self.assertEqual(events.mock_calls, [
+            call.visit(runtime), call.home(runtime), call.hold_key("forward", 1.0),
+        ])
+        self.assertIn("自动复位：已完成回家后的移动。", [c.args[0] for c in runtime.log.call_args_list])
+
+    def test_invalid_flow_rejected_before_any_visit_or_movement(self):
+        runtime = self.make_runtime([])
+        with (
+            patch.object(auto_recovery, "Runtime", return_value=runtime),
+            patch.object(auto_recovery, "request_recovery_planet_visit") as visit,
+            patch.object(auto_recovery, "return_to_own_planet") as home,
+        ):
+            action = auto_recovery.AutoRecoveryAction()
+            for flow in ("", "both", None, True, ["in_place_move"]):
+                with self.subTest(flow=flow):
+                    argv = SimpleNamespace(custom_action_param=json.dumps({
+                        "flow": flow, "movements": json.dumps([["forward", "1"]]),
+                    }))
+                    self.assertFalse(action.run.__wrapped__(action, None, argv))
+        visit.assert_not_called()
+        home.assert_not_called()
+        runtime.press_key.assert_not_called()
+        runtime.click.assert_not_called()
+        runtime.hold_key.assert_not_called()
+
+    def test_in_place_flow_validates_steps_before_moving(self):
+        runtime = self.make_runtime([])
+        with (
+            patch.object(auto_recovery, "Runtime", return_value=runtime),
+            patch.object(auto_recovery, "request_recovery_planet_visit") as visit,
+            patch.object(auto_recovery, "return_to_own_planet") as home,
+        ):
+            action = auto_recovery.AutoRecoveryAction()
+            for params in (
+                {"flow": "in_place_move", "movements": "invalid"},
+                {"flow": "in_place_move", "movements": json.dumps([["right", "0"]])},
+                {"flow": "in_place_move", "custom_movement": "false"},
+            ):
+                with self.subTest(params=params):
+                    argv = SimpleNamespace(custom_action_param=params)
+                    self.assertFalse(action.run.__wrapped__(action, None, argv))
+        visit.assert_not_called()
+        home.assert_not_called()
+        runtime.hold_key.assert_not_called()
+        runtime.sleep.assert_not_called()
+
+    def test_in_place_flow_stops_on_failed_movement(self):
+        runtime = self.make_runtime([])
+        runtime.hold_key.side_effect = [True, False]
+        argv = SimpleNamespace(custom_action_param={
+            "flow": "in_place_move",
+            "movements": json.dumps([["forward", "1"], ["left", "2"], ["backward", "3"]]),
+        })
+        with patch.object(auto_recovery, "Runtime", return_value=runtime):
+            action = auto_recovery.AutoRecoveryAction()
+            self.assertFalse(action.run.__wrapped__(action, None, argv))
+        self.assertEqual(runtime.hold_key.call_args_list, [call("forward", 1.0), call("left", 2.0)])
+        self.assertIn("自动复位：原地移动失败，停止任务。", [c.args[0] for c in runtime.log.call_args_list])

@@ -42,6 +42,8 @@ _HOME_LOAD_TIMEOUT_S = 30.0
 _HOME_POLL_INTERVAL_S = 0.35
 _HOME_READY_FRAMES = 2
 _HOME_READY_SETTLE_S = 1.0
+_RECOVERY_FLOW_VISIT_RETURN = "visit_return_move"
+_RECOVERY_FLOW_IN_PLACE = "in_place_move"
 _DEFAULT_HOME_MOVEMENTS = (("backward", 2.0), ("right", 0.7), ("backward", 2.5), ("right", 2.0))
 # Six visible friend cards, top to bottom, on the reference screen. Exclude the
 # tabs and the separate "好友申请" entry directly below the list.
@@ -348,6 +350,15 @@ def _wait_for_home_loaded(runtime: Runtime, *, expired: Callable[[], bool] = _no
     return False
 
 
+def _recovery_flow(params: dict[str, object]) -> Literal["visit_return_move", "in_place_move"]:
+    flow = params.get("flow", _RECOVERY_FLOW_VISIT_RETURN)
+    if flow == _RECOVERY_FLOW_VISIT_RETURN:
+        return "visit_return_move"
+    if flow == _RECOVERY_FLOW_IN_PLACE:
+        return "in_place_move"
+    raise ValueError("自动复位流程无效。")
+
+
 def _home_movements(params: dict[str, object]) -> tuple[tuple[str, float], ...]:
     enabled = params.get("custom_movement", True)
     if not isinstance(enabled, bool):
@@ -384,7 +395,9 @@ def _home_movements(params: dict[str, object]) -> tuple[tuple[str, float], ...]:
 
 def _move_after_return(
     runtime: Runtime, steps: tuple[tuple[str, float], ...], *, expired: Callable[[], bool] = _no_deadline,
+    in_place: bool = False,
 ) -> bool:
+    location = "原地" if in_place else "回家后"
     for direction, seconds in steps:
         if expired() or runtime.stopped:
             return False
@@ -392,11 +405,14 @@ def _move_after_return(
             runtime.sleep(seconds)
         elif not runtime.hold_key(direction, seconds):
             if not expired() and not runtime.stopped:
-                runtime.log("自动复位：回家后移动失败，停止任务。")
+                runtime.log(f"自动复位：{location}移动失败，停止任务。")
             return False
     if expired() or runtime.stopped:
         return False
-    runtime.log("自动复位：已完成回家后的移动。" if steps else "自动复位：已回家，留在落地点。")
+    if in_place:
+        runtime.log("自动复位：已完成原地移动。" if steps else "自动复位：未配置移动步骤，保持原地不动。")
+    else:
+        runtime.log("自动复位：已完成回家后的移动。" if steps else "自动复位：已回家，留在落地点。")
     return True
 
 
@@ -438,6 +454,7 @@ class AutoRecoveryAction(CustomAction):
         runtime = Runtime(context)
         try:
             params = parse_custom_param(getattr(argv, "custom_action_param", None), "自动复位参数")
+            flow = _recovery_flow(params)
             steps = _home_movements(params)
         except ValueError as error:
             runtime.log(f"自动复位：{error}")
@@ -445,6 +462,13 @@ class AutoRecoveryAction(CustomAction):
             return False
 
         step_count = len(steps)
+        if flow == _RECOVERY_FLOW_IN_PLACE:
+            # 原地流程不打开手机、不拜访好友也不回家，直接从当前位置执行移动步骤。
+            if not _move_after_return(runtime, steps, in_place=True):
+                record_task_metrics(for_fishing=False, step_count=step_count, failed_stage="in_place_move")
+                return False
+            record_task_metrics(for_fishing=False, step_count=step_count, failed_stage="none")
+            return True
         if not request_recovery_planet_visit(runtime):
             record_task_metrics(for_fishing=False, step_count=step_count, failed_stage="visit_request")
             return False

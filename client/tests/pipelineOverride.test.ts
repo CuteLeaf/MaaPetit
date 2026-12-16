@@ -61,50 +61,78 @@ function makeTask(optionValues: SelectedTask['optionValues']): SelectedTask {
   };
 }
 
-describe('auto-recovery movement options', () => {
+describe('auto-recovery flow options', () => {
   const fragment = JSON.parse(readFileSync(new URL('../../tasks/AutoRecovery.json', import.meta.url), 'utf8'));
   const project = { ...testInterface, ...fragment };
+  const defaultSteps = [['backward', '2'], ['right', '0.7'], ['backward', '2.5'], ['right', '2']];
   function parameters(values: SelectedTask['optionValues']) {
     const task = { ...makeTask(values), taskName: 'auto_recovery' };
     const overrides = JSON.parse(generateTaskPipelineOverride(task, project, 'petit_windows', 'default'));
     return overrides.at(-1).MaaPetit_AutoRecovery.custom_action_param;
   }
 
+  it('defaults to the existing visit-return-move flow with the original route', () => {
+    expect(parameters({})).toEqual({
+      flow: 'visit_return_move',
+      movements: JSON.stringify(defaultSteps),
+    });
+  });
+
   it('keeps the original route and migrates saved step overrides', () => {
-    const defaults = [['backward', '2'], ['right', '0.7'], ['backward', '2.5'], ['right', '2']];
-    expect(parameters({})).toEqual({ custom_movement: true, movements: JSON.stringify(defaults) });
     const migrated = sanitizeOptionValues({
       AutoRecovery_Step1: { type: 'select', caseName: 'wait' },
       AutoRecovery_Step1Seconds: { type: 'input', values: { seconds: '0.25' } },
       AutoRecovery_Step2: { type: 'select', caseName: 'off' },
     }, project.option);
+    expect(parameters(migrated).flow).toBe('visit_return_move');
     expect(JSON.parse(parameters(migrated).movements)).toEqual([
-      ['wait', '0.25'], ['off', '0.7'], ...defaults.slice(2),
+      ['wait', '0.25'], ['off', '0.7'], ...defaultSteps.slice(2),
     ]);
   });
 
-  it('preserves empty and long lists across toggles', () => {
+  it('migrates the legacy on/off switch to the default flow', () => {
+    for (const value of [true, false]) {
+      const migrated = sanitizeOptionValues({
+        AutoRecovery_CustomMovement: { type: 'switch', value },
+      }, project.option);
+      expect(migrated.AutoRecovery_CustomMovement).toEqual({
+        type: 'select',
+        caseName: 'visit_return_move',
+      });
+      expect(parameters(migrated)).toEqual({
+        flow: 'visit_return_move',
+        movements: JSON.stringify(defaultSteps),
+      });
+    }
+  });
+
+  it('switches between two exclusive flows and preserves empty and long lists', () => {
     for (const steps of [[], Array.from({ length: 16 }, (_, i) => [i % 2 ? 'left' : 'wait', String(i + 1)])]) {
       const values: SelectedTask['optionValues'] = {
-        AutoRecovery_CustomMovement: { type: 'switch', value: false },
+        AutoRecovery_CustomMovement: { type: 'select', caseName: 'in_place_move' },
         AutoRecovery_Movements: { type: 'input', values: { steps: JSON.stringify(steps) } },
       };
-      expect(parameters(values)).toEqual({ custom_movement: false });
-      values.AutoRecovery_CustomMovement = { type: 'switch', value: true };
+      expect(parameters(values)).toEqual({ flow: 'in_place_move', movements: JSON.stringify(steps) });
+      values.AutoRecovery_CustomMovement = { type: 'select', caseName: 'visit_return_move' };
       initializeNestedOptionsForChange('AutoRecovery_CustomMovement', values.AutoRecovery_CustomMovement, project.option, values);
-      expect(parameters(values)).toEqual({ custom_movement: true, movements: JSON.stringify(steps) });
+      expect(parameters(values)).toEqual({ flow: 'visit_return_move', movements: JSON.stringify(steps) });
       const task = { ...makeTask(values), taskName: 'auto_recovery' };
       expect(validateInstanceInputOptions([task], project, 'petit_windows', 'default')).toEqual([]);
     }
   });
 
-  it('validates active steps only', () => {
+  it('validates movement steps for both flows', () => {
     for (const steps of ['invalid', '[["left","0"]]', '[["right","30.01"]]', '[["unknown","1"]]']) {
-      const task = { ...makeTask({ AutoRecovery_Movements: { type: 'input', values: { steps } } }),
-        taskName: 'auto_recovery' };
-      expect(validateInstanceInputOptions([task], project, 'petit_windows', 'default')).toHaveLength(1);
-      task.optionValues.AutoRecovery_CustomMovement = { type: 'switch', value: false };
-      expect(validateInstanceInputOptions([task], project, 'petit_windows', 'default')).toEqual([]);
+      for (const flow of ['visit_return_move', 'in_place_move']) {
+        const task = {
+          ...makeTask({
+            AutoRecovery_CustomMovement: { type: 'select', caseName: flow },
+            AutoRecovery_Movements: { type: 'input', values: { steps } },
+          }),
+          taskName: 'auto_recovery',
+        };
+        expect(validateInstanceInputOptions([task], project, 'petit_windows', 'default')).toHaveLength(1);
+      }
     }
   });
 });

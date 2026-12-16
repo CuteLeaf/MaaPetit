@@ -13,24 +13,25 @@
   ],
   "option": {
     "AutoRecovery_CustomMovement": {
-      "type": "switch",
+      "type": "select",
       "label": "$option.AutoRecovery_CustomMovement.label",
       "description": "$option.AutoRecovery_CustomMovement.description",
-      "default_case": "Yes",
+      "default_case": "visit_return_move",
       "cases": [
         {
-          "name": "Yes",
-          "label": "$option.common.on",
+          "name": "visit_return_move",
+          "label": "$option.AutoRecovery_CustomMovement.case.visit_return_move",
           "option": ["AutoRecovery_Movements"],
           "pipeline_override": {
-            "MaaPetit_AutoRecovery": {"custom_action_param": {"custom_movement": true}}
+            "MaaPetit_AutoRecovery": {"custom_action_param": {"flow": "visit_return_move"}}
           }
         },
         {
-          "name": "No",
-          "label": "$option.common.off",
+          "name": "in_place_move",
+          "label": "$option.AutoRecovery_CustomMovement.case.in_place_move",
+          "option": ["AutoRecovery_Movements"],
           "pipeline_override": {
-            "MaaPetit_AutoRecovery": {"custom_action_param": {"custom_movement": false}}
+            "MaaPetit_AutoRecovery": {"custom_action_param": {"flow": "in_place_move"}}
           }
         }
       ]

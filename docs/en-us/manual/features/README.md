@@ -33,9 +33,14 @@ Each task row offers inline controls on the right and additional actions in its 
 
 ## Auto-Recovery
 
-Select **Add Task → Experimental Tasks → Auto-Recovery** and expand the task to configure a movement list. Click **Add step** to append a row. Drag the left handle to reorder steps, edit durations in place, or use the buttons to duplicate or remove a step. Each step can move forward, backward, left or right, or wait in place for 0.01 to 30 seconds with up to two decimal places. Turn off Custom Movement After Returning Home to stay at the landing point while keeping the steps.
+Select **Add Task → Experimental Tasks → Auto-Recovery** and expand the task. Under **Recovery Flow**, choose one of two mutually exclusive flows:
 
-Once the main HUD is stable after returning home, the default route moves backward for 2 seconds, right for 0.7 seconds, backward for 2.5 seconds and right for 2 seconds. Camera angle and obstacles can affect the final position.
+- **Visit, Return Home, Then Move (Coastal, default)**: opens the friend list with Esc, tries to visit the currently selected friend, skips the arrival animation, confirms returning home, and follows the configured steps after the main HUD stabilizes.
+- **Move in Place (Pond Escape)**: skips visiting a planet and returning home, and directly follows the configured steps from the current position to try escaping a stuck pond view.
+
+Only the selected flow runs after switching. Under **Movement Steps**, click **Add step** to append a row, then choose forward, backward, left, right, or wait in place. Drag the left handle to reorder steps or use the buttons to duplicate or remove a step. Click a duration to edit it; each step lasts 0.01 to 30 seconds with up to two decimal places, and both flows share the same step list.
+
+The default flow starts after the main HUD stabilizes following the return home, with a default route of backward 2 seconds → right 0.7 seconds → backward 2.5 seconds → right 2 seconds. The in-place flow starts immediately. Camera angle and obstacles can affect the final position.
 
 ## Adding Tasks & Special Actions
 
