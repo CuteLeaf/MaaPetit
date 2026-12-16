@@ -1208,7 +1208,7 @@ export default {
     remove: 'Delete',
     seconds: 'Seconds',
     direction: 'Direction',
-    empty: 'No steps. Stay at the landing point.',
+    empty: 'No steps. Click Add step to append a row.',
     clear: 'Clear invalid route',
   },
   optionEditor: {
