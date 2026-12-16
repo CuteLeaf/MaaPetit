@@ -879,6 +879,9 @@ export default {
       '手動でアプリを開く際も、上で選択した設定を自動実行します（無効な場合はシステム起動時のみ実行）',
     confirmBeforeDelete: '削除操作の前に確認する',
     confirmBeforeDeleteHint: '削除/一覧クリア等の危険な操作の前に確認ダイアログを表示します',
+    multiAccountStats: 'マルチアカウント統計を有効にする',
+    multiAccountStatsHint:
+      'オンにすると画面右下の 9 桁 UID ごとに釣り・収穫統計を分けて記録します。単一アカウントで利用する場合はオフにすると「デフォルトの記録」へ統合され、UID 認識をスキップします',
     helpImproveSoftware: 'ソフトウェアの改善に協力',
     helpImproveSoftwareHint:
       'クラッシュ、タスク統計、失敗したタスクの関連ログとエラースクリーンショットを Sentry に送信し、問題の調査に役立てます。ログや画像にはゲームのアカウント情報が含まれる場合があります。いつでも無効にできます。',
@@ -3179,9 +3182,10 @@ export default {
     opacity: '不透明度',
     selectIsland: 'キャッシュ済みの島を選択してプレビュー／編集',
     idle: '待機中',
-    noCache: '島のマップキャッシュがありません。先に「島のマップ初期化」を実行してください。',
+    noCache: '島のマップキャッシュがありません。先に自動化タスク「島のマップ初期化」を実行してください。',
     switchToWindowed: '独立ウィンドウモードに切替（移動可・キャプチャ可・タスクバー表示）',
     switchToOverlay: '透明・最前面オーバーレイに戻す',
+    requiresVisible: '先にフローティングミニマップを開いてください',
     captureAllowed: 'キャプチャ許可中（クリックでキャプチャ除外を有効化）',
     captureProtected: 'キャプチャ除外有効（クリックでキャプチャを許可）',
     captureAlwaysAllowedWindowed: '独立ウィンドウモードでは常にキャプチャ可能です',
@@ -3221,6 +3225,9 @@ export default {
         export: 'エクスポート',
         refresh: '更新',
         clearStats: '統計をクリア',
+        removeUid: 'UID を削除',
+        removeUidHint: 'この UID のローカル統計ファイルを削除して認識記録をリセットします。次回実行時に正しい UID を再認識します',
+        singleAccountMode: '単一アカウント',
       },
       export: {
         fish: 'ローカルの釣り統計を JSON でエクスポート',
@@ -3323,6 +3330,12 @@ export default {
         confirm: 'クリアする',
         cancel: 'キャンセル',
       },
+      removeUid: {
+        title: 'UID 統計記録を削除',
+        message: '「{{label}}」のローカル釣り・収穫統計ファイルを削除し、UID 認識記録をリセットしますか？他のアカウントや引き換えコード履歴には影響しません。この操作は元に戻せません。',
+        confirm: '削除する',
+        cancel: 'キャンセル',
+      },
       toast: {
         cleared: {
           fish: 'ローカルの釣り統計をクリアしました',
@@ -3335,6 +3348,8 @@ export default {
           insect: '「{{label}}」のローカル虫取り統計をクリアしました',
         },
         clearFailed: 'クリアに失敗しました：{{error}}',
+        removedUid: '「{{label}}」の統計記録を削除しました。次回実行時に UID を再認識します',
+        removeUidFailed: 'UID の削除に失敗しました：{{error}}',
       },
       account: {
         option: '{{label}}（{{days}} 日）',

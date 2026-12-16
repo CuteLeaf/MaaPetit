@@ -877,6 +877,9 @@ export default {
       '每次手动打开程序时，也自动执行上方选定的配置（关闭则仅在开机自启动时触发）',
     confirmBeforeDelete: '删除操作需要二次确认',
     confirmBeforeDeleteHint: '删除任务、清空列表等危险操作会先弹出确认对话框',
+    multiAccountStats: '启用多账号统计',
+    multiAccountStatsHint:
+      '开启后按游戏右下角 9 位 UID 分账号记录钓鱼与收获统计；单账号游玩或不需要分账号记录时可关闭，关闭后统一写入「默认记录」且跳过 UID 识别',
     helpImproveSoftware: '帮助改进软件',
     helpImproveSoftwareHint:
       '向 Sentry 发送崩溃、任务统计及失败任务的相关日志与错误截图，帮助排查问题。日志和截图可能包含游戏账号信息，可随时关闭。',
@@ -3149,9 +3152,10 @@ export default {
     opacity: '透明度',
     selectIsland: '选择已缓存岛屿预览/编辑',
     idle: '空闲',
-    noCache: '暂无岛屿地图缓存，请先运行「岛屿地图初始化」',
+    noCache: '暂无岛屿地图缓存，请先运行自动化任务「岛屿地图初始化」',
     switchToWindowed: '切换为独立窗口模式（可拖动/可截屏/显示任务栏）',
     switchToOverlay: '切回透明置顶悬浮模式',
+    requiresVisible: '请先打开悬浮小地图',
     captureAllowed: '当前允许被截图（点击开启防截屏保护）',
     captureProtected: '当前已开启防截屏保护（点击允许被截图）',
     captureAlwaysAllowedWindowed: '独立窗口模式下始终允许被任意工具截图',
@@ -3191,6 +3195,9 @@ export default {
         export: '导出',
         refresh: '刷新',
         clearStats: '清空统计',
+        removeUid: '移除 UID',
+        removeUidHint: '删除该 UID 的本地统计文件并重置识别记录，下次运行时将重新识别正确 UID',
+        singleAccountMode: '单账号模式',
       },
       export: {
         fish: '导出本地钓鱼统计 JSON',
@@ -3293,6 +3300,12 @@ export default {
         confirm: '确认清空',
         cancel: '取消',
       },
+      removeUid: {
+        title: '移除 UID 统计记录',
+        message: '确定要移除「{{label}}」的本地钓鱼与收获统计文件，并重置其 UID 识别记录吗？此操作不会影响其他账号或兑换码记录，无法撤销。',
+        confirm: '确认移除',
+        cancel: '取消',
+      },
       toast: {
         cleared: {
           fish: '已清空本地钓鱼统计',
@@ -3305,6 +3318,8 @@ export default {
           insect: '已清空「{{label}}」的本地捕虫统计',
         },
         clearFailed: '清空失败：{{error}}',
+        removedUid: '已移除「{{label}}」的统计记录，下次运行将重新识别 UID',
+        removeUidFailed: '移除 UID 失败：{{error}}',
       },
       account: {
         option: '{{label}}（{{days}} 天）',

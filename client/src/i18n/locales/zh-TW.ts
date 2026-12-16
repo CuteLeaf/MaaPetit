@@ -877,6 +877,9 @@ export default {
       '每次手動開啟程式時，也自動執行上方選定的配置（關閉則僅在開機自啟動時觸發）',
     confirmBeforeDelete: '刪除操作需要二次確認',
     confirmBeforeDeleteHint: '刪除任務、清空列表等危險操作會先彈出確認對話框',
+    multiAccountStats: '啟用多帳號統計',
+    multiAccountStatsHint:
+      '開啟後依遊戲右下角 9 位 UID 分帳號記錄釣魚與收穫統計；單帳號遊玩或不需要分帳號記錄時可關閉，關閉後統一寫入「預設紀錄」並略過 UID 識別',
     helpImproveSoftware: '協助改進軟體',
     helpImproveSoftwareHint:
       '向 Sentry 傳送崩潰、任務統計及失敗任務的相關日誌與錯誤截圖，協助排查問題。日誌和截圖可能包含遊戲帳號資訊，可隨時關閉。',
@@ -3134,9 +3137,10 @@ export default {
     opacity: '透明度',
     selectIsland: '選擇已快取島嶼預覽／編輯',
     idle: '閒置',
-    noCache: '尚無島嶼地圖快取，請先執行「島嶼地圖初始化」',
+    noCache: '尚無島嶼地圖快取，請先執行自動化任務「島嶼地圖初始化」',
     switchToWindowed: '切換為獨立視窗模式（可拖曳／可截圖／顯示工作列）',
     switchToOverlay: '切回透明置頂懸浮模式',
+    requiresVisible: '請先開啟懸浮小地圖',
     captureAllowed: '目前允許被截圖（點擊開啟防截圖保護）',
     captureProtected: '目前已開啟防截圖保護（點擊允許被截圖）',
     captureAlwaysAllowedWindowed: '獨立視窗模式下始終允許被任意工具截圖',
@@ -3176,6 +3180,9 @@ export default {
         export: '匯出',
         refresh: '重新整理',
         clearStats: '清除統計',
+        removeUid: '移除 UID',
+        removeUidHint: '刪除該 UID 的本機統計檔案並重設識別紀錄，下次執行時將重新識別正確 UID',
+        singleAccountMode: '單帳號模式',
       },
       export: {
         fish: '匯出本機釣魚統計 JSON',
@@ -3278,6 +3285,12 @@ export default {
         confirm: '確認清除',
         cancel: '取消',
       },
+      removeUid: {
+        title: '移除 UID 統計紀錄',
+        message: '確定要移除「{{label}}」的本機釣魚與收穫統計檔案，並重設其 UID 識別紀錄嗎？此操作不會影響其他帳號或兌換碼紀錄，且無法復原。',
+        confirm: '確認移除',
+        cancel: '取消',
+      },
       toast: {
         cleared: {
           fish: '已清除本機釣魚統計',
@@ -3290,6 +3303,8 @@ export default {
           insect: '已清除「{{label}}」的本機捕蟲統計',
         },
         clearFailed: '清除失敗：{{error}}',
+        removedUid: '已移除「{{label}}」的統計紀錄，下次執行將重新識別 UID',
+        removeUidFailed: '移除 UID 失敗：{{error}}',
       },
       account: {
         option: '{{label}}（{{days}} 天）',
