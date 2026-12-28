@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import io
 import json
 import os
+from contextlib import redirect_stderr
 from pathlib import Path
 import tempfile
 import unittest
@@ -173,6 +175,7 @@ class BenchmarkWorkerModelTests(unittest.TestCase):
                 timer=_Clock(), session_factory=lambda *a, **k: _FakeSession(_Clock()),
             )
             self.assertFalse(missing.ok)
+            self.assertEqual(missing.error_code, "model_missing")
             self.assertIn("找不到模型文件", missing.error or "")
             self.assertNotIn(tmp, missing.error or "")
 
@@ -182,16 +185,24 @@ class BenchmarkWorkerModelTests(unittest.TestCase):
                 timer=_Clock(), session_factory=lambda *a, **k: _FakeSession(_Clock()),
             )
             self.assertFalse(bad.ok)
+            self.assertEqual(bad.error_code, "invalid_iterations")
             self.assertIn("iterations", bad.error or "")
 
             clock = _Clock()
-            session = _FakeSession(clock, fail_message="boom")
-            failed = worker.benchmark_model(
-                self._spec(), root, backend="cpu", iterations=1, warmup=0,
-                timer=clock, session_factory=lambda *a, **k: session,
-            )
+            session = _FakeSession(clock, fail_message="boom at C:/Users/O'Neil\\secret.onnx")
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                failed = worker.benchmark_model(
+                    self._spec(), root, backend="cpu", iterations=1, warmup=0,
+                    timer=clock, session_factory=lambda *a, **k: session,
+                )
             self.assertFalse(failed.ok)
-            self.assertIn("boom", failed.error or "")
+            self.assertEqual(failed.error_code, "inference_failed")
+            self.assertEqual(failed.error, "模型推理失败，详情见本机日志。")
+            self.assertNotIn("boom", failed.error or "")
+            self.assertNotIn("O'Neil", failed.error or "")
+            # Full exception detail is written to the local host log (stderr) only.
+            self.assertIn("boom at C:/Users/O'Neil\\secret.onnx", stderr.getvalue())
             self.assertTrue(session.closed)
 
             none = worker.benchmark_model(
@@ -199,7 +210,28 @@ class BenchmarkWorkerModelTests(unittest.TestCase):
                 timer=_Clock(), session_factory=lambda *a, **k: None,
             )
             self.assertFalse(none.ok)
+            self.assertEqual(none.error_code, "ort_unavailable")
             self.assertIn("ONNX Runtime", none.error or "")
+
+    def test_session_creation_failure_is_controlled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_root(tmp)
+
+            def failing_factory(raw: bytes, **kwargs):
+                raise RuntimeError("无法打开/home/alice/model.onnx at C:/Users/O'Neil\\x")
+
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                result = worker.benchmark_model(
+                    self._spec(), root, backend="cpu", iterations=1, warmup=0,
+                    timer=_Clock(), session_factory=failing_factory,
+                )
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error_code, "session_failed")
+        self.assertEqual(result.error, "模型会话创建失败，详情见本机日志。")
+        self.assertNotIn("alice", result.error or "")
+        self.assertNotIn("O'Neil", result.error or "")
+        self.assertIn("/home/alice/model.onnx", stderr.getvalue())
 
     def test_report_serializes_to_json_compatible_dict(self) -> None:
         report = worker.BenchmarkReport(
@@ -237,6 +269,17 @@ class BenchmarkWorkerModelTests(unittest.TestCase):
             self.assertNotIn("/home/user", outside)
             self.assertNotIn("python.exe", outside)
             self.assertIn("<path>", outside)
+            # Single quotes inside a Windows path and CJK text before a POSIX path.
+            quoted = worker._redact_paths(
+                "failed at C:/Users/O'Neil\\AppData\\Local\\Temp\\model.onnx", root
+            )
+            self.assertNotIn("O'Neil", quoted)
+            self.assertNotIn("AppData", quoted)
+            self.assertNotIn("model.onnx", quoted)
+            prefixed = worker._redact_paths("无法打开/home/alice/model.onnx", root)
+            self.assertNotIn("/home/alice", prefixed)
+            self.assertNotIn("model.onnx", prefixed)
+            self.assertIn("<path>", prefixed)
 
     def test_fallback_session_reports_cpu_device_label(self) -> None:
         class StaleLabelSession(_FakeSession):
@@ -349,7 +392,9 @@ class BenchmarkWorkerComparisonTests(unittest.TestCase):
         self.assertIsNone(rows["model_b"]["speedup"])
         dml_models = {model.key: model for model in report.backends[1].models}
         self.assertFalse(dml_models["model_a"].fallback_to_cpu)
+        self.assertEqual(dml_models["model_a"].fallback_reason, "")
         self.assertTrue(dml_models["model_b"].fallback_to_cpu)
+        self.assertEqual(dml_models["model_b"].fallback_reason, "init")
         self.assertIn("以下模型的 DirectML 初始化失败并回退 CPU", " ".join(report.backends[1].warnings))
 
     def test_mid_timing_fallback_is_marked_not_comparable(self) -> None:
@@ -359,9 +404,58 @@ class BenchmarkWorkerComparisonTests(unittest.TestCase):
         self.assertTrue(dml_models["model_a"].fallback_to_cpu)
         self.assertEqual(dml_models["model_a"].actual_backend, "ort:cpu")
         self.assertEqual(dml_models["model_a"].device, "CPU")
+        self.assertEqual(dml_models["model_a"].fallback_reason, "runtime")
         self.assertEqual(rows["model_a"]["faster"], "fallback")
         self.assertIsNone(rows["model_a"]["speedup"])
         self.assertEqual(rows["model_b"]["faster"], "directml")
+        self.assertIn("以下模型在运行中途回退 CPU: model_a", " ".join(report.backends[1].warnings))
+
+    def test_report_nested_model_errors_never_expose_raw_exceptions(self) -> None:
+        report, _ = self._run({"model_a": "cpu", "model_b": "cpu"})
+        payload = json.dumps(report.to_dict(), ensure_ascii=False)
+        models = report.to_dict()["backends"]["cpu"]["models"]
+        for model in models:
+            self.assertTrue(model["ok"])
+            self.assertEqual(model["fallback_reason"], "")
+        self.assertNotIn("root", payload)
+        # Failed models carry stable codes and controlled summaries only.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = worker.ModelSpec("demo", "示例模型", "resource/model/demo.onnx", (1, 3, 16, 16))
+            model_path = root / spec.relative_path
+            model_path.parent.mkdir(parents=True)
+            model_path.write_bytes(b"fake")
+
+            def failing_factory(raw: bytes, **kwargs):
+                raise RuntimeError(
+                    "无法打开/home/alice/model.onnx or C:/Users/O'Neil\\AppData\\x.onnx"
+                )
+
+            clock = _Clock()
+            stderr = io.StringIO()
+            with (
+                redirect_stderr(stderr),
+                patch.object(worker, "MODEL_SPECS", (spec,)),
+                patch.object(worker, "_MODEL_BY_KEY", {spec.key: spec}),
+                patch.object(worker, "_find_onnxruntime_library", return_value=None),
+            ):
+                failed_report = worker.run_benchmark(
+                    root=root,
+                    iterations=1,
+                    warmup=0,
+                    backends=("cpu",),
+                    timer=clock,
+                    session_factory=failing_factory,
+                )
+        nested = json.loads(json.dumps(failed_report.to_dict(), ensure_ascii=False))
+        failed_model = nested["backends"]["cpu"]["models"][0]
+        self.assertFalse(failed_model["ok"])
+        self.assertEqual(failed_model["error_code"], "session_failed")
+        self.assertEqual(failed_model["error"], "模型会话创建失败，详情见本机日志。")
+        serialized = json.dumps(nested, ensure_ascii=False)
+        for leaked in ("/home/alice", "O'Neil", "AppData", "RuntimeError"):
+            self.assertNotIn(leaked, serialized)
+        self.assertIn("/home/alice", stderr.getvalue())
 
     def test_dml_device_is_injected_only_for_directml_backend(self) -> None:
         report, captured = self._run({"model_a": "dml", "model_b": "dml"})

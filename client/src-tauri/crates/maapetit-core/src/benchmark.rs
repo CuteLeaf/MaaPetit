@@ -171,10 +171,52 @@ fn benchmark_args(root: &Path, request: &ResolvedRequest) -> Vec<String> {
     args
 }
 
-fn report_from_value(value: Value) -> Result<Value, String> {
+fn model_error_summary(code: &str) -> &'static str {
+    match code {
+        "model_missing" => "找不到模型文件。",
+        "model_empty" => "模型文件为空。",
+        "invalid_iterations" | "invalid_warmup" => "测试参数无效。",
+        "ort_unavailable" => "ONNX Runtime 不可用或模型会话创建失败。",
+        "session_failed" => "模型会话创建失败，详情见本机日志。",
+        _ => "模型推理失败，详情见本机日志。",
+    }
+}
+
+/// Replace per-model `error` strings with controlled summaries keyed by
+/// `error_code`, so raw worker/Python exception text can never reach clients.
+fn sanitize_report_errors(value: &mut Value) {
+    let Some(backends) = value.get_mut("backends").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for backend in backends.values_mut() {
+        let Some(models) = backend.get_mut("models").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for model in models {
+            let Some(model) = model.as_object_mut() else {
+                continue;
+            };
+            if model.get("ok").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let code = model
+                .get("error_code")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            model.insert(
+                "error".to_string(),
+                Value::String(model_error_summary(&code).to_string()),
+            );
+        }
+    }
+}
+
+fn report_from_value(mut value: Value) -> Result<Value, String> {
     if let Some(message) = value.get("error").and_then(Value::as_str) {
         return Err(message.to_string());
     }
+    sanitize_report_errors(&mut value);
     Ok(value)
 }
 
@@ -308,6 +350,11 @@ fn run_blocking(request: ResolvedRequest) -> Result<Value, BenchmarkError> {
             "推理性能测试执行失败（退出码 {code}），详情见本机日志。"
         )));
     }
+    let stderr_text = String::from_utf8_lossy(&stderr);
+    if !stderr_text.trim().is_empty() {
+        // Per-model exception detail stays in the host log only.
+        log::warn!("[benchmark] worker stderr: {}", stderr_text.trim());
+    }
     parse_report(&stdout).map_err(|message| {
         log::warn!("[benchmark] 解析基准测试输出失败: {message}");
         BenchmarkError::Execution("无法解析推理性能测试结果，详情见本机日志。".to_string())
@@ -433,8 +480,9 @@ mod tests {
 
     #[test]
     fn device_option_is_validated_and_forwarded() {
+        // CPU is accepted on every platform, so this device validation test runs cross-platform.
         let resolved = resolve_request(InferenceBenchmarkRequest {
-            backend: Some("both".into()),
+            backend: Some("cpu".into()),
             device: Some("  gpu-id-123  ".into()),
             ..Default::default()
         })
@@ -445,7 +493,7 @@ mod tests {
         assert_eq!(args[index + 1], "gpu-id-123");
 
         let auto = resolve_request(InferenceBenchmarkRequest {
-            backend: Some("directml".into()),
+            backend: Some("cpu".into()),
             device: Some("auto".into()),
             ..Default::default()
         })
@@ -453,13 +501,84 @@ mod tests {
         assert_eq!(auto.device, None);
 
         let invalid = resolve_request(InferenceBenchmarkRequest {
-            backend: Some("directml".into()),
+            backend: Some("cpu".into()),
             device: Some("bad device".into()),
             ..Default::default()
         })
         .unwrap_err();
         assert!(matches!(invalid, BenchmarkError::InvalidRequest(_)));
         assert_eq!(invalid.status_code(), 400);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn directml_device_option_is_validated_and_forwarded() {
+        for backend in ["directml", "both"] {
+            let resolved = resolve_request(InferenceBenchmarkRequest {
+                backend: Some(backend.into()),
+                device: Some("  gpu-id-123  ".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(resolved.backend, backend);
+            assert_eq!(resolved.device.as_deref(), Some("gpu-id-123"));
+            let args = benchmark_args(Path::new("C:/MaaPetit"), &resolved);
+            let index = args.iter().position(|arg| arg == "--dml-device").unwrap();
+            assert_eq!(args[index + 1], "gpu-id-123");
+
+            let auto = resolve_request(InferenceBenchmarkRequest {
+                backend: Some(backend.into()),
+                device: Some("auto".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(auto.device, None);
+        }
+    }
+
+    #[test]
+    fn nested_model_errors_become_controlled_summaries() {
+        let report = r#"{
+            "schema_version": 1,
+            "backends": {
+                "cpu": {
+                    "models": [
+                        {
+                            "key": "fish_det",
+                            "ok": false,
+                            "error_code": "inference_failed",
+                            "error": "RuntimeError: failed at C:////Users////O'Neil\\AppData\\Local\\Temp\\model.onnx"
+                        },
+                        {
+                            "key": "inland_seg_v7",
+                            "ok": false,
+                            "error_code": "session_failed",
+                            "error": "ValueError: 无法打开/home/alice/model.onnx"
+                        },
+                        {
+                            "key": "reticle_cls",
+                            "ok": true,
+                            "actual_backend": "ort:cpu"
+                        }
+                    ]
+                }
+            }
+        }"#;
+        let parsed = parse_report(report.as_bytes()).unwrap();
+        let models = parsed["backends"]["cpu"]["models"].as_array().unwrap();
+        assert_eq!(models[0]["error"], "模型推理失败，详情见本机日志。");
+        assert!(!models[0]["error"].as_str().unwrap().contains("O'Neil"));
+        assert_eq!(models[1]["error"], "模型会话创建失败，详情见本机日志。");
+        assert!(!models[1]["error"].as_str().unwrap().contains("/home/alice"));
+        assert!(models[2].get("error").is_none());
+
+        let unknown =
+            parse_report(br#"{"backends":{"cpu":{"models":[{"ok":false,"error":"C:/secret"}]}}}"#)
+                .unwrap();
+        assert_eq!(
+            unknown["backends"]["cpu"]["models"][0]["error"],
+            "模型推理失败，详情见本机日志。"
+        );
     }
 
     #[test]

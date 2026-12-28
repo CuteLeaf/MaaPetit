@@ -79,6 +79,8 @@ class ModelResult:
     device: str = ""
     execution_provider: str = ""
     fallback_to_cpu: bool = False
+    fallback_reason: str = ""
+    error_code: str = ""
     error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -93,6 +95,7 @@ class ModelResult:
             "warmup": self.warmup,
             "load_ms": round(self.load_ms, 3),
             "fallback_to_cpu": self.fallback_to_cpu,
+            "fallback_reason": self.fallback_reason,
         }
         if self.ok:
             data.update(
@@ -109,7 +112,8 @@ class ModelResult:
                 }
             )
         else:
-            data["error"] = self.error or "未知错误"
+            data["error_code"] = self.error_code or "inference_failed"
+            data["error"] = self.error or "模型推理失败。"
         return data
 
 
@@ -191,9 +195,12 @@ def grade_pond_vision(p50_ms: float) -> str:
     return POND_SLOW_GRADE
 
 
-_WINDOWS_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\r\n\"'<>|]+")
-_UNC_PATH_RE = re.compile(r"\\\\[^\r\n\"'<>|]+")
-_POSIX_PATH_RE = re.compile(r"(?<![\w.])/[^\r\n\"'<>|]+")
+# Keep single quotes inside paths (e.g. C://Users//O'Neil\...) but stop at a
+# closing quote followed by whitespace; CJK characters before a POSIX path must
+# not block matching, so the lookbehind uses ASCII word characters only.
+_WINDOWS_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/](?:[^'\r\n\"<>|]|'(?=\S))*")
+_UNC_PATH_RE = re.compile(r"\\\\[^\r\n\"<>|]+")
+_POSIX_PATH_RE = re.compile(r"(?<![A-Za-z0-9_.])/(?:[^'\r\n\"<>|]|'(?=\S))*")
 
 
 def _redact_paths(message: str, root: Path) -> str:
@@ -243,6 +250,8 @@ def benchmark_model(
         device: str = "",
         execution_provider: str = "",
         fallback_to_cpu: bool = False,
+        fallback_reason: str = "",
+        error_code: str = "",
         error: str | None = None,
     ) -> ModelResult:
         return ModelResult(
@@ -265,15 +274,19 @@ def benchmark_model(
             device=device,
             execution_provider=execution_provider,
             fallback_to_cpu=fallback_to_cpu,
+            fallback_reason=fallback_reason,
+            error_code=error_code,
             error=error,
         )
 
     if not model_path.is_file():
-        return make_result(ok=False, error=f"找不到模型文件: {spec.relative_path}")
+        return make_result(
+            ok=False, error_code="model_missing", error=f"找不到模型文件：{spec.relative_path}"
+        )
     if iterations < 1:
-        return make_result(ok=False, error="iterations 必须大于 0")
+        return make_result(ok=False, error_code="invalid_iterations", error="iterations 必须大于 0")
     if warmup < 0:
-        return make_result(ok=False, error="warmup 不能为负数")
+        return make_result(ok=False, error_code="invalid_warmup", error="warmup 不能为负数")
 
     if session_factory is None:
         from maapetit.agent.ort_ctypes import create_ort_session
@@ -282,10 +295,14 @@ def benchmark_model(
 
     raw = model_path.read_bytes()
     if not raw:
-        return make_result(ok=False, error=f"模型文件为空: {spec.relative_path}")
+        return make_result(
+            ok=False, error_code="model_empty", error=f"模型文件为空：{spec.relative_path}"
+        )
 
     started = timer()
     session: Any = None
+    phase = "load"
+    initial_backend = ""
     try:
         kwargs: dict[str, Any] = {
             "dll_path": dll_path,
@@ -296,12 +313,19 @@ def benchmark_model(
         session = session_factory(raw, **kwargs)
         load_ms = max(0.0, (timer() - started) * 1000.0)
         if session is None:
+            print(
+                f"[benchmark] model {spec.key} load failed: ONNX Runtime unavailable",
+                file=sys.stderr,
+            )
             return make_result(
                 ok=False,
                 load_ms=load_ms,
+                error_code="ort_unavailable",
                 error="ONNX Runtime 不可用或模型会话创建失败",
             )
 
+        initial_backend = str(getattr(session, "backend_device", "") or "")
+        phase = "infer"
         sample = _model_input(spec.shape)
         for _ in range(warmup):
             session.run(sample, record=False)
@@ -317,6 +341,9 @@ def benchmark_model(
         actual_backend = f"ort:{backend_device}"
         device = str(getattr(session, "device_label", "") or ("CPU" if backend_device == "cpu" else backend_device))
         fallback_to_cpu = backend == "directml" and not backend_device.startswith("dml")
+        fallback_reason = ""
+        if fallback_to_cpu:
+            fallback_reason = "runtime" if initial_backend.startswith("dml") else "init"
         return make_result(
             ok=True,
             load_ms=load_ms,
@@ -330,12 +357,24 @@ def benchmark_model(
             device=device,
             execution_provider=str(getattr(session, "execution_provider", "") or ""),
             fallback_to_cpu=fallback_to_cpu,
+            fallback_reason=fallback_reason,
         )
     except Exception as error:  # noqa: BLE001 - host reports failures per model
+        # Full exception detail stays in the local host log (stderr); clients only
+        # receive a stable error code and a controlled, path-free summary.
+        print(
+            f"[benchmark] model {spec.key} {phase} failed: {type(error).__name__}: {error}",
+            file=sys.stderr,
+        )
+        if phase == "load":
+            error_code, error_message = "session_failed", "模型会话创建失败，详情见本机日志。"
+        else:
+            error_code, error_message = "inference_failed", "模型推理失败，详情见本机日志。"
         return make_result(
             ok=False,
             load_ms=max(0.0, (timer() - started) * 1000.0),
-            error=f"{type(error).__name__}: {_redact_paths(str(error), root)}",
+            error_code=error_code,
+            error=error_message,
         )
     finally:
         if session is not None:
@@ -387,9 +426,16 @@ def _backend_warnings(backend: str, results: Sequence[ModelResult]) -> tuple[str
         if ok and not any(result.actual_backend.startswith("ort:dml") for result in ok):
             warnings.append("DirectML 不可用或初始化失败，所有模型实际回退为 CPU 推理")
         elif any(result.ok and result.actual_backend.startswith("ort:dml") for result in ok):
-            fallback = [result.key for result in ok if not result.actual_backend.startswith("ort:dml")]
+            fallback = [result for result in ok if not result.actual_backend.startswith("ort:dml")]
             if fallback:
-                warnings.append(f"以下模型的 DirectML 初始化失败并回退 CPU: {', '.join(fallback)}")
+                init = [result.key for result in fallback if result.fallback_reason != "runtime"]
+                runtime = [result.key for result in fallback if result.fallback_reason == "runtime"]
+                parts: list[str] = []
+                if init:
+                    parts.append(f"以下模型的 DirectML 初始化失败并回退 CPU: {', '.join(init)}")
+                if runtime:
+                    parts.append(f"以下模型在运行中途回退 CPU: {', '.join(runtime)}")
+                warnings.append("；".join(parts))
     return tuple(warnings)
 
 

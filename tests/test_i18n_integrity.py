@@ -7,8 +7,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-# The game's language label is intentionally shown verbatim in UI instructions.
-GAME_LANGUAGE_LABEL = "简体中文"
 TRANSLATABLE_FIELDS = {"welcome", "description", "contact", "label", "pattern_msg", "min_filled_msg", "placeholder"}
 LOCALE_ENTRY_RE = re.compile(
     # A locale may define several sibling fields on one line. Consume quoted
@@ -108,11 +106,7 @@ class I18nIntegrityTests(unittest.TestCase):
                 orphans = sorted(set(actual) - set(reference))
                 self.assertEqual(orphans, [], "Keys missing from zh-CN (typo or removed key)")
                 values = _client_locale_values(locale)
-                cjk = {
-                    key: value
-                    for key, value in values.items()
-                    if CJK_RE.search(value.replace(GAME_LANGUAGE_LABEL, ""))
-                }
+                cjk = {key: value for key, value in values.items() if CJK_RE.search(value)}
                 self.assertEqual(cjk, {}, "Untranslated Chinese text in a community locale")
 
     def test_interface_languages_complete_and_clean(self):

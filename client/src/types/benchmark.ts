@@ -31,6 +31,8 @@ export interface BenchmarkModelResult {
   device?: string;
   execution_provider?: string;
   fallback_to_cpu?: boolean;
+  fallback_reason?: 'init' | 'runtime' | '';
+  error_code?: string;
   error?: string;
 }
 
