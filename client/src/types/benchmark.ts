@@ -30,6 +30,7 @@ export interface BenchmarkModelResult {
   actual_backend?: string;
   device?: string;
   execution_provider?: string;
+  fallback_to_cpu?: boolean;
   error?: string;
 }
 
@@ -58,9 +59,9 @@ export interface BenchmarkComparisonItem {
   key: string;
   label: string;
   cpu_p50_ms: number;
-  directml_p50_ms: number;
-  speedup: number;
-  faster: 'directml' | 'cpu' | 'similar';
+  directml_p50_ms: number | null;
+  speedup: number | null;
+  faster: 'directml' | 'cpu' | 'similar' | 'fallback';
 }
 
 export interface BenchmarkReport {

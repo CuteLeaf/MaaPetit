@@ -18,6 +18,7 @@ import { isWindowsOS } from '@/utils/paths';
 import { Button } from '@/components/ui/Button';
 import { Segmented } from '@/components/ui/Segmented';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
+import { DirectMLDevicePicker } from '@/components/DirectMLDevicePicker';
 import { runInferenceBenchmark } from '@/services/benchmarkService';
 import type {
   BenchmarkBackendReport,
@@ -66,11 +67,29 @@ function loadSavedReport(): BenchmarkReport | null {
   }
 }
 
-function errorMessage(error: unknown): string {
+export function benchmarkErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
   // Web API errors look like "API POST /path failed (400): detail"; keep the useful detail.
   const marker = raw.lastIndexOf('): ');
-  return (marker >= 0 ? raw.slice(marker + 3) : raw).trim();
+  const detail = (marker >= 0 ? raw.slice(marker + 3) : raw).trim();
+  try {
+    const parsed = JSON.parse(detail) as { error?: { message?: unknown }; message?: unknown };
+    const message = parsed?.error?.message ?? parsed?.message;
+    if (typeof message === 'string' && message.trim()) return message.trim();
+  } catch {
+    // Plain text error detail from Tauri or an older Web host.
+  }
+  return detail;
+}
+
+export function selectedDirectMLDevice(globalOptionValues: Record<string, unknown>): string | undefined {
+  const option = globalOptionValues.DirectMLDevice;
+  if (!option || typeof option !== 'object') return undefined;
+  const values = (option as { values?: Record<string, unknown> }).values;
+  const raw = values?.device;
+  if (typeof raw !== 'string') return undefined;
+  const device = raw.trim();
+  return device && device.toLowerCase() !== 'auto' ? device : undefined;
 }
 
 function gradeKey(summary: BenchmarkBackendReport['summary']): InferenceGradeKey | null {
@@ -202,8 +221,10 @@ function BackendResultCard({
 
   const warnings = (() => {
     if (entry.backend !== 'directml') return [];
-    const dml = successful.filter((model) => (model.actual_backend || '').startsWith('ort:dml'));
-    const cpu = successful.filter((model) => !(model.actual_backend || '').startsWith('ort:dml'));
+    const usedDirectML = (model: BenchmarkModelResult) =>
+      !model.fallback_to_cpu && (model.actual_backend || '').startsWith('ort:dml');
+    const dml = successful.filter(usedDirectML);
+    const cpu = successful.filter((model) => !usedDirectML(model));
     if (successful.length > 0 && dml.length === 0) return [t('benchmark.directmlFallback')];
     if (dml.length > 0 && cpu.length > 0) {
       return [t('benchmark.directmlPartial', { models: cpu.map(modelLabel).join('、') })];
@@ -385,9 +406,11 @@ function ComparisonCard({ items }: { items: BenchmarkComparisonItem[] }) {
                   <div className="font-mono text-micro text-text-muted">{item.key}</div>
                 </td>
                 <td className="px-3 py-2.5 text-right tabular-nums text-text-secondary">{formatMs(item.cpu_p50_ms)} ms</td>
-                <td className="px-3 py-2.5 text-right tabular-nums text-text-secondary">{formatMs(item.directml_p50_ms)} ms</td>
+                <td className="px-3 py-2.5 text-right tabular-nums text-text-secondary">
+                  {item.directml_p50_ms != null ? `${formatMs(item.directml_p50_ms)} ms` : '—'}
+                </td>
                 <td className="px-3 py-2.5 text-right tabular-nums font-semibold text-text-primary">
-                  {item.speedup > 0 ? `${item.speedup.toFixed(2)}x` : '—'}
+                  {item.speedup != null && item.speedup > 0 ? `${item.speedup.toFixed(2)}x` : '—'}
                 </td>
                 <td className="px-3 py-2.5">
                   <span className={clsx(
@@ -395,12 +418,15 @@ function ComparisonCard({ items }: { items: BenchmarkComparisonItem[] }) {
                     item.faster === 'directml' && 'border-success/35 bg-success/10 text-success',
                     item.faster === 'cpu' && 'border-warning/35 bg-warning/10 text-warning',
                     item.faster === 'similar' && 'border-border bg-bg-canvas text-text-secondary',
+                    item.faster === 'fallback' && 'border-warning/35 bg-warning/10 text-warning',
                   )}>
                     {item.faster === 'directml'
                       ? t('benchmark.fasterDirectML')
                       : item.faster === 'cpu'
                         ? t('benchmark.fasterCpu')
-                        : t('benchmark.fasterSimilar')}
+                        : item.faster === 'fallback'
+                          ? t('benchmark.fallbackUnavailable')
+                          : t('benchmark.fasterSimilar')}
                   </span>
                 </td>
               </tr>
@@ -414,9 +440,12 @@ function ComparisonCard({ items }: { items: BenchmarkComparisonItem[] }) {
 
 export function BenchmarkSection() {
   const { t } = useTranslation();
-  const { backendOS } = useAppStore(useShallow((state) => ({ backendOS: state.backendOS })));
+  const { backendOS, globalOptionValues } = useAppStore(
+    useShallow((state) => ({ backendOS: state.backendOS, globalOptionValues: state.globalOptionValues })),
+  );
   const windows = isWindowsOS(backendOS);
   const [backend, setBackend] = useState<InferenceBenchmarkBackend>(windows ? 'both' : 'cpu');
+  const [device, setDevice] = useState<string>(() => selectedDirectMLDevice(globalOptionValues) ?? 'auto');
   const [iterations, setIterations] = useState(20);
   const [warmup, setWarmup] = useState(3);
   const [loading, setLoading] = useState(false);
@@ -445,7 +474,12 @@ export function BenchmarkSection() {
     setLoading(true);
     setError(null);
     try {
-      const next = await runInferenceBenchmark({ backend, iterations, warmup });
+      const next = await runInferenceBenchmark({
+        backend,
+        iterations,
+        warmup,
+        device: backend === 'cpu' || device === 'auto' ? undefined : device,
+      });
       setReport(next);
       try {
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -453,7 +487,7 @@ export function BenchmarkSection() {
         // Storage may be unavailable or full; the result still stays visible this session.
       }
     } catch (cause) {
-      setError(errorMessage(cause));
+      setError(benchmarkErrorMessage(cause));
     } finally {
       setLoading(false);
     }
@@ -492,7 +526,27 @@ export function BenchmarkSection() {
                 onChange={setBackend}
               />
               <p className="text-xs leading-5 text-text-muted">{t('benchmark.backendHint')}</p>
+              {windows && (
+                <p className="text-xs leading-5 text-text-muted">{t('benchmark.deviceHint')}</p>
+              )}
             </div>
+
+            {windows && backend !== 'cpu' && (
+              <div className="rounded-lg border border-border bg-bg-canvas px-3 py-2.5">
+                <DirectMLDevicePicker
+                  label={(
+                    <span className="flex items-center gap-2 text-xs font-medium text-text-secondary">
+                      <Monitor className="h-3.5 w-3.5 text-text-muted" aria-hidden="true" />
+                      {t('benchmark.device')}
+                    </span>
+                  )}
+                  ariaLabel={t('benchmark.device')}
+                  value={device}
+                  disabled={loading}
+                  onChange={setDevice}
+                />
+              </div>
+            )}
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-bg-canvas px-3 py-2.5">

@@ -1793,6 +1793,8 @@ export default {
     backendDirectML: "DirectML (GPU)",
     backendBoth: "CPU와 DirectML 비교",
     backendHint: "DirectML은 Windows에서만 지원하며 첫 GPU 세션 초기화에 수십 초가 걸릴 수 있습니다. 실제 장치는 결과에 표시됩니다.",
+    deviceHint: "DirectML 테스트는 기본적으로 「화면 및 인식 엔진」에서 선택한 추론 장치를 사용하며, 아래 드롭다운에서 임시로 변경할 수 있습니다. 실제 장치는 결과에 표시됩니다.",
+    device: "DirectML 테스트 장치",
     iterations: "측정 횟수",
     warmup: "예열 횟수",
     run: "테스트 시작",
@@ -1838,6 +1840,7 @@ export default {
     fasterDirectML: "DirectML 더 빠름",
     fasterCpu: "CPU 더 빠름",
     fasterSimilar: "비슷함",
+    fallbackUnavailable: "CPU로 대체됨(비교 불가)",
     directmlFallback: "DirectML을 사용할 수 없거나 초기화에 실패해 모든 모델이 CPU 추론으로 대체되었습니다.",
     directmlPartial: "다음 모델이 CPU 추론으로 대체되었습니다: {{models}}",
     models: {

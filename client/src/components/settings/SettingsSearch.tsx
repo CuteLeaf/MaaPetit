@@ -92,9 +92,9 @@ function settingsKeys(desktop: boolean, windows: boolean, inSeason: boolean): Re
     ],
     benchmark: [
       'benchmark.description', 'benchmark.backend', 'benchmark.backendCpu',
-      ...(windows ? ['benchmark.backendDirectML', 'benchmark.backendBoth'] : []),
+      ...(windows ? ['benchmark.backendDirectML', 'benchmark.backendBoth', 'benchmark.deviceHint', 'benchmark.device'] : []),
       'benchmark.iterations', 'benchmark.warmup', 'benchmark.run', 'benchmark.pondPass', 'benchmark.coastalPass',
-      'benchmark.comparison', 'benchmark.disclaimer',
+      'benchmark.comparison', 'benchmark.fallbackUnavailable', 'benchmark.disclaimer',
     ],
     debug: [
       'debug.devMode', 'debug.saveDraw', 'settings.cards.envDiagnostics',

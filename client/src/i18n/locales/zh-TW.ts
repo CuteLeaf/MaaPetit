@@ -1779,6 +1779,8 @@ export default {
     backendDirectML: "DirectML（顯卡）",
     backendBoth: "對比 CPU 與 DirectML",
     backendHint: "DirectML 僅支援 Windows，且首次初始化顯卡工作階段可能需要數十秒；實際裝置會在結果中顯示。",
+    deviceHint: "DirectML 測試預設使用「畫面與識別引擎」中選定的推論裝置，也可在下方下拉選單中暫時切換；實際裝置會在結果中顯示。",
+    device: "DirectML 測試裝置",
     iterations: "計時次數",
     warmup: "預熱次數",
     run: "開始測試",
@@ -1824,6 +1826,7 @@ export default {
     fasterDirectML: "DirectML 更快",
     fasterCpu: "CPU 更快",
     fasterSimilar: "接近",
+    fallbackUnavailable: "已回退 CPU（不可比較）",
     directmlFallback: "DirectML 不可用或初始化失敗，所有模型已回退為 CPU 推論。",
     directmlPartial: "以下模型回退為 CPU 推論：{{models}}",
     models: {

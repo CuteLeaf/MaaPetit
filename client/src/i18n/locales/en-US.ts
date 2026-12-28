@@ -1799,6 +1799,8 @@ export default {
     backendDirectML: "DirectML (GPU)",
     backendBoth: "Compare CPU & DirectML",
     backendHint: "DirectML is Windows-only, and the first GPU session may take tens of seconds to initialize. The actual device is shown in the results.",
+    deviceHint: "DirectML tests default to the inference device selected under Display & Recognition Engine; you can also switch it in the dropdown below. The actual device is shown in the results.",
+    device: "DirectML test device",
     iterations: "Timed runs",
     warmup: "Warmup runs",
     run: "Run benchmark",
@@ -1844,6 +1846,7 @@ export default {
     fasterDirectML: "DirectML faster",
     fasterCpu: "CPU faster",
     fasterSimilar: "Similar",
+    fallbackUnavailable: "CPU fallback (not comparable)",
     directmlFallback: "DirectML is unavailable or failed to initialize; all models fell back to CPU inference.",
     directmlPartial: "These models fell back to CPU inference: {{models}}",
     models: {

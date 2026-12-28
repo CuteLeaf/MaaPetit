@@ -5,6 +5,7 @@ export interface RunInferenceBenchmarkRequest {
   backend: InferenceBenchmarkBackend;
   iterations: number;
   warmup: number;
+  device?: string;
 }
 
 export function runInferenceBenchmark(request: RunInferenceBenchmarkRequest): Promise<BenchmarkReport> {
@@ -12,5 +13,6 @@ export function runInferenceBenchmark(request: RunInferenceBenchmarkRequest): Pr
     backend: request.backend,
     iterations: request.iterations,
     warmup: request.warmup,
+    device: request.device ?? null,
   });
 }

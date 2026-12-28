@@ -26,6 +26,8 @@ pub struct InferenceBenchmarkRequest {
     pub iterations: Option<u32>,
     #[serde(default)]
     pub warmup: Option<u32>,
+    #[serde(default)]
+    pub device: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +45,15 @@ impl BenchmarkError {
             Self::Busy(_) => 409,
             Self::Timeout(_) => 504,
             Self::Execution(_) => 500,
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidRequest(_) => "invalid_request",
+            Self::Busy(_) => "busy",
+            Self::Timeout(_) => "timeout",
+            Self::Execution(_) => "execution_failed",
         }
     }
 
@@ -69,6 +80,7 @@ struct ResolvedRequest {
     backend: String,
     iterations: u32,
     warmup: u32,
+    device: Option<String>,
 }
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -114,15 +126,33 @@ fn resolve_request(request: InferenceBenchmarkRequest) -> Result<ResolvedRequest
         .unwrap_or(DEFAULT_ITERATIONS)
         .clamp(1, MAX_ITERATIONS);
     let warmup = request.warmup.unwrap_or(DEFAULT_WARMUP).min(MAX_WARMUP);
+    let device = request
+        .device
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("auto"))
+        .map(str::to_string);
+    if let Some(value) = &device {
+        if value.len() > 128
+            || value
+                .chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace())
+        {
+            return Err(BenchmarkError::InvalidRequest(
+                "推理设备参数无效。".to_string(),
+            ));
+        }
+    }
     Ok(ResolvedRequest {
         backend,
         iterations,
         warmup,
+        device,
     })
 }
 
 fn benchmark_args(root: &Path, request: &ResolvedRequest) -> Vec<String> {
-    vec![
+    let mut args = vec![
         "-m".to_string(),
         "maapetit.benchmark_worker".to_string(),
         "--root".to_string(),
@@ -133,7 +163,12 @@ fn benchmark_args(root: &Path, request: &ResolvedRequest) -> Vec<String> {
         request.iterations.to_string(),
         "--warmup".to_string(),
         request.warmup.to_string(),
-    ]
+    ];
+    if let Some(device) = &request.device {
+        args.push("--dml-device".to_string());
+        args.push(device.clone());
+    }
+    args
 }
 
 fn report_from_value(value: Value) -> Result<Value, String> {
@@ -167,43 +202,31 @@ fn parse_report(stdout: &[u8]) -> Result<Value, String> {
     report_from_value(value)
 }
 
-fn sanitize_message(message: &str, root: &Path) -> String {
-    let raw = root.to_string_lossy();
-    let mut variants = vec![raw.to_string()];
-    if raw.contains('\\') {
-        variants.push(raw.replace('\\', "/"));
-    }
-    if raw.contains('/') {
-        variants.push(raw.replace('/', "\\"));
-    }
-    variants.sort_by_key(|value| std::cmp::Reverse(value.len()));
-    let mut text = message.to_string();
-    for variant in variants {
-        if !variant.is_empty() {
-            text = text.replace(&variant, ".");
-        }
-    }
-    text
-}
-
 /// Bare commands such as `python3` are resolved through `PATH` by `Command::spawn`.
 fn python_command_is_usable(python: &Path) -> bool {
     python.components().count() <= 1 || python.is_file()
 }
 
 fn run_blocking(request: ResolvedRequest) -> Result<Value, BenchmarkError> {
-    let root = maapetit_storage::get_exe_directory()
-        .map_err(|_| BenchmarkError::Execution("无法定位 MaaPetit 运行目录。".to_string()))?;
+    let root = maapetit_storage::get_exe_directory().map_err(|error| {
+        log::warn!("[benchmark] 无法定位运行目录: {error}");
+        BenchmarkError::Execution("无法定位 MaaPetit 运行目录，详情见本机日志。".to_string())
+    })?;
     if !root.join("resource").is_dir() {
+        log::warn!(
+            "[benchmark] 找不到资源目录: {}",
+            root.join("resource").display()
+        );
         return Err(BenchmarkError::Execution(
-            "找不到 MaaPetit 资源目录。".to_string(),
+            "找不到 MaaPetit 资源目录，请检查安装文件是否完整。".to_string(),
         ));
     }
     let python =
         maapetit_maa::resolve_agent_exec_path("./python/python.exe", &root.to_string_lossy());
     if !python_command_is_usable(&python) {
+        log::warn!("[benchmark] 找不到 Python 解释器: {}", python.display());
         return Err(BenchmarkError::Execution(
-            "找不到内置 Python 解释器。".to_string(),
+            "找不到可用的 Python 解释器，请检查安装文件或环境配置。".to_string(),
         ));
     }
 
@@ -224,10 +247,10 @@ fn run_blocking(request: ResolvedRequest) -> Result<Value, BenchmarkError> {
     }
 
     let mut child = command.spawn().map_err(|error| {
-        BenchmarkError::Execution(sanitize_message(
-            &format!("无法启动推理性能测试：{error}"),
-            &root,
-        ))
+        log::warn!("[benchmark] 无法启动推理性能测试: {error}");
+        BenchmarkError::Execution(
+            "无法启动推理性能测试，请检查运行环境，详情见本机日志。".to_string(),
+        )
     })?;
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -252,6 +275,7 @@ fn run_blocking(request: ResolvedRequest) -> Result<Value, BenchmarkError> {
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if started.elapsed() >= BENCHMARK_TIMEOUT {
+                    log::warn!("[benchmark] 推理性能测试超时，终止子进程");
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(BenchmarkError::Timeout(
@@ -262,37 +286,32 @@ fn run_blocking(request: ResolvedRequest) -> Result<Value, BenchmarkError> {
                 thread::sleep(Duration::from_millis(40));
             }
             Err(error) => {
+                log::warn!("[benchmark] 等待推理性能测试进程失败: {error}");
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(BenchmarkError::Execution(sanitize_message(
-                    &format!("等待推理性能测试失败：{error}"),
-                    &root,
-                )));
+                return Err(BenchmarkError::Execution(
+                    "推理性能测试执行失败，详情见本机日志。".to_string(),
+                ));
             }
         }
     };
     let stdout = stdout_reader.join().unwrap_or_default();
     let stderr = stderr_reader.join().unwrap_or_default();
     if !status.success() {
-        let stderr_text = String::from_utf8_lossy(&stderr);
-        let stdout_text = String::from_utf8_lossy(&stdout);
-        let detail = stderr_text
-            .trim()
-            .lines()
-            .chain(stdout_text.trim().lines())
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or("未知错误");
-        return Err(BenchmarkError::Execution(sanitize_message(
-            &format!(
-                "推理性能测试失败（退出码 {}）：{detail}",
-                status.code().unwrap_or(-1)
-            ),
-            &root,
+        let code = status.code().unwrap_or(-1);
+        log::warn!(
+            "[benchmark] 子进程退出码 {code}; stdout={}; stderr={}",
+            String::from_utf8_lossy(&stdout).trim(),
+            String::from_utf8_lossy(&stderr).trim(),
+        );
+        return Err(BenchmarkError::Execution(format!(
+            "推理性能测试执行失败（退出码 {code}），详情见本机日志。"
         )));
     }
-    parse_report(&stdout)
-        .map_err(|message| BenchmarkError::Execution(sanitize_message(&message, &root)))
+    parse_report(&stdout).map_err(|message| {
+        log::warn!("[benchmark] 解析基准测试输出失败: {message}");
+        BenchmarkError::Execution("无法解析推理性能测试结果，详情见本机日志。".to_string())
+    })
 }
 
 /// Run the bundled offline benchmark and return its JSON report.
@@ -307,7 +326,10 @@ pub async fn run_inference_benchmark(
         run_blocking(resolved)
     })
     .await
-    .map_err(|error| BenchmarkError::Execution(format!("推理性能测试任务异常：{error}")))?
+    .map_err(|error| {
+        log::warn!("[benchmark] 阻塞任务异常: {error}");
+        BenchmarkError::Execution("推理性能测试任务异常，详情见本机日志。".to_string())
+    })?
 }
 
 #[cfg(test)]
@@ -325,6 +347,7 @@ mod tests {
             backend: Some(" CPU ".into()),
             iterations: Some(0),
             warmup: Some(999),
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(clamped.backend, "cpu");
@@ -378,6 +401,7 @@ mod tests {
                 backend: "both".into(),
                 iterations: 12,
                 warmup: 2,
+                device: None,
             },
         );
         assert_eq!(args[0..3], ["-m", "maapetit.benchmark_worker", "--root"]);
@@ -408,13 +432,52 @@ mod tests {
     }
 
     #[test]
-    fn sanitizes_host_root_from_messages() {
-        let root = Path::new("/srv/MaaPetit");
-        let message = sanitize_message(
-            "failed to load /srv/MaaPetit/resource/model/demo.onnx",
-            root,
+    fn device_option_is_validated_and_forwarded() {
+        let resolved = resolve_request(InferenceBenchmarkRequest {
+            backend: Some("both".into()),
+            device: Some("  gpu-id-123  ".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(resolved.device.as_deref(), Some("gpu-id-123"));
+        let args = benchmark_args(Path::new("/tmp/MaaPetit"), &resolved);
+        let index = args.iter().position(|arg| arg == "--dml-device").unwrap();
+        assert_eq!(args[index + 1], "gpu-id-123");
+
+        let auto = resolve_request(InferenceBenchmarkRequest {
+            backend: Some("directml".into()),
+            device: Some("auto".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(auto.device, None);
+
+        let invalid = resolve_request(InferenceBenchmarkRequest {
+            backend: Some("directml".into()),
+            device: Some("bad device".into()),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert!(matches!(invalid, BenchmarkError::InvalidRequest(_)));
+        assert_eq!(invalid.status_code(), 400);
+    }
+
+    #[test]
+    fn errors_expose_stable_codes_and_safe_messages() {
+        let errors = [
+            BenchmarkError::InvalidRequest("invalid".into()),
+            BenchmarkError::Busy("busy".into()),
+            BenchmarkError::Timeout("timeout".into()),
+            BenchmarkError::Execution("failed".into()),
+        ];
+        assert_eq!(
+            errors.map(|error| (error.code(), error.status_code())),
+            [
+                ("invalid_request", 400),
+                ("busy", 409),
+                ("timeout", 504),
+                ("execution_failed", 500),
+            ]
         );
-        assert!(!message.contains("/srv/MaaPetit"));
-        assert!(message.contains("./resource/model/demo.onnx"));
     }
 }

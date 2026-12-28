@@ -728,3 +728,31 @@ class TestOrtPublicDeviceLabel(unittest.TestCase):
             dll.write_bytes(b"placeholder")
             with patch.dict(os.environ, {"MAAFW_BINARY_PATH": ""}):
                 self.assertEqual(ort_ctypes.find_onnxruntime_dll(root=root), dll)
+
+class TestEnvManualDeviceSelection(unittest.TestCase):
+    def test_env_device_id_uses_manual_identity_matching(self):
+        from maapetit.agent import task_control
+
+        with (
+            patch.object(task_control, "active_session", return_value=None),
+            patch.object(ort_ctypes, "_ENV_MANUAL_DEVICES", {}),
+            patch.dict(os.environ, {"MAAPETIT_DML_DEVICE_ID": "gpu-id-xyz"}),
+        ):
+            first = ort_ctypes.dml_cache_key(True)
+            second = ort_ctypes.dml_cache_key(True)
+            self.assertIsInstance(first, ort_ctypes.ManualDevice)
+            self.assertEqual(first.id, "gpu-id-xyz")
+            self.assertIs(first, second)
+            adapters = [ort_ctypes._Adapter(0, "iGPU", "other"), ort_ctypes._Adapter(1, "dGPU", "gpu-id-xyz")]
+            self.assertEqual(ort_ctypes._matching_indices(adapters, first.id), [1])
+
+    def test_task_manual_device_takes_precedence_over_env(self):
+        from maapetit.agent import task_control
+
+        task_device = ort_ctypes.ManualDevice("task-gpu")
+        task = SimpleNamespace(directml_device=task_device)
+        with (
+            patch.object(task_control, "active_session", return_value=task),
+            patch.dict(os.environ, {"MAAPETIT_DML_DEVICE_ID": "env-gpu"}),
+        ):
+            self.assertIs(ort_ctypes.dml_cache_key(True), task_device)

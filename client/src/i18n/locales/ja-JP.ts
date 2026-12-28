@@ -1799,6 +1799,8 @@ export default {
     backendDirectML: "DirectML（GPU）",
     backendBoth: "CPU と DirectML を比較",
     backendHint: "DirectML は Windows 専用です。初回の GPU セッション初期化には数十秒かかる場合があります。実際のデバイスは結果に表示されます。",
+    deviceHint: "DirectML テストは既定で「画面と認識エンジン」で選択した推論デバイスを使用します。下のドロップダウンで一時的に切り替えることもできます。実際のデバイスは結果に表示されます。",
+    device: "DirectML テストデバイス",
     iterations: "計測回数",
     warmup: "ウォームアップ回数",
     run: "テスト開始",
@@ -1844,6 +1846,7 @@ export default {
     fasterDirectML: "DirectML が速い",
     fasterCpu: "CPU が速い",
     fasterSimilar: "ほぼ同等",
+    fallbackUnavailable: "CPU にフォールバック（比較不可）",
     directmlFallback: "DirectML が利用できないか初期化に失敗したため、すべてのモデルが CPU 推論にフォールバックしました。",
     directmlPartial: "以下のモデルは CPU 推論にフォールバックしました：{{models}}",
     models: {

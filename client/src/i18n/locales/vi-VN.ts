@@ -1675,6 +1675,8 @@ export default {
     backendDirectML: "DirectML (GPU)",
     backendBoth: "So sánh CPU và DirectML",
     backendHint: "DirectML chỉ hỗ trợ Windows; lần khởi tạo GPU đầu tiên có thể mất vài chục giây. Thiết bị thực tế sẽ được hiển thị trong kết quả.",
+    deviceHint: "Kiểm tra DirectML mặc định dùng thiết bị suy luận đã chọn trong 「Màn hình và bộ nhận diện」; bạn cũng có thể chuyển tạm thời trong hộp chọn bên dưới. Thiết bị thực tế được hiển thị trong kết quả.",
+    device: "Thiết bị kiểm tra DirectML",
     iterations: "Số lần đo",
     warmup: "Số lần làm nóng",
     run: "Bắt đầu kiểm tra",
@@ -1720,6 +1722,7 @@ export default {
     fasterDirectML: "DirectML nhanh hơn",
     fasterCpu: "CPU nhanh hơn",
     fasterSimilar: "Tương đương",
+    fallbackUnavailable: "Đã chuyển sang CPU (không so sánh được)",
     directmlFallback: "DirectML không khả dụng hoặc khởi tạo thất bại; tất cả mô hình đã tự động chuyển sang CPU.",
     directmlPartial: "Các mô hình sau đã chuyển sang CPU: {{models}}",
     models: {

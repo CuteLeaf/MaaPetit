@@ -1,7 +1,11 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it } from 'vitest';
-import { BenchmarkSection } from '@/components/settings/system/BenchmarkSection';
+import {
+  BenchmarkSection,
+  benchmarkErrorMessage,
+  selectedDirectMLDevice,
+} from '@/components/settings/system/BenchmarkSection';
 import { resolveSettingsTarget, settingsPages } from '@/components/settings/navigation';
 
 const STORAGE_KEY = 'maapetit.inference-benchmark.v1';
@@ -61,6 +65,7 @@ const report = {
   },
   comparison: [
     { key: 'fish_det', label: '鱼影检测', cpu_p50_ms: 30, directml_p50_ms: 8, speedup: 3.75, faster: 'directml' },
+    { key: 'inland_seg_v7', label: '鱼塘白线分割 v7', cpu_p50_ms: 20, directml_p50_ms: null, speedup: null, faster: 'fallback' },
   ],
 };
 
@@ -98,5 +103,18 @@ it('renders saved CPU, DirectML and comparison results', () => {
   expect(html).toContain('DirectML comparison');
   expect(html).toContain('3.75x');
   expect(html).toContain('DirectML faster');
+  expect(html).toContain('CPU fallback (not comparable)');
   expect(html).not.toContain('benchmark.models.fish_det');
+});
+
+it('reads an explicit DirectML inference device from global settings', () => {
+  expect(selectedDirectMLDevice({})).toBeUndefined();
+  expect(selectedDirectMLDevice({ DirectMLDevice: { type: 'input', values: { device: 'auto' } } })).toBeUndefined();
+  expect(selectedDirectMLDevice({ DirectMLDevice: { type: 'input', values: { device: '  gpu-id  ' } } })).toBe('gpu-id');
+});
+
+it('extracts safe error messages from Web API JSON responses', () => {
+  const raw = 'API POST /system/inference-benchmark failed (409): {"error":{"code":"busy","message":"已有推理性能测试正在运行，请等待当前测试完成。"}}';
+  expect(benchmarkErrorMessage(new Error(raw))).toBe('已有推理性能测试正在运行，请等待当前测试完成。');
+  expect(benchmarkErrorMessage(new Error('plain failure'))).toBe('plain failure');
 });

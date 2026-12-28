@@ -75,7 +75,13 @@ pub(super) async fn inference_benchmark(
         Err(error) => {
             let status = StatusCode::from_u16(error.status_code())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            (status, error.message().to_string()).into_response()
+            let body = json!({
+                "error": {
+                    "code": error.code(),
+                    "message": error.message(),
+                }
+            });
+            (status, Json(body)).into_response()
         }
     }
 }

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -22,14 +24,27 @@ class _Clock:
 
 
 class _FakeSession:
-    def __init__(self, clock: _Clock, *, run_seconds: float = 0.012, load_seconds: float = 0.1,
-                 fail_message: str | None = None) -> None:
+    def __init__(
+        self,
+        clock: _Clock,
+        *,
+        run_seconds: float = 0.012,
+        load_seconds: float = 0.1,
+        fail_message: str | None = None,
+        backend_device: str = "cpu",
+        device_label: str = "CPU",
+        execution_provider: str | None = None,
+        fallback_after: int | None = None,
+    ) -> None:
         self.clock = clock
         self.run_seconds = run_seconds
         self.load_seconds = load_seconds
-        self.backend_device = "cpu"
-        self.device_label = "CPU"
-        self.execution_provider = "CPUExecutionProvider"
+        self.backend_device = backend_device
+        self.device_label = device_label
+        self.execution_provider = execution_provider or (
+            "DmlExecutionProvider" if backend_device.startswith("dml") else "CPUExecutionProvider"
+        )
+        self.fallback_after = fallback_after
         self.fail_message = fail_message
         self.closed = False
         self.calls = 0
@@ -39,6 +54,10 @@ class _FakeSession:
         self.calls += 1
         self.shapes.append(tuple(blob.shape))
         self.clock.advance(self.run_seconds)
+        if self.fallback_after is not None and self.calls >= self.fallback_after:
+            self.backend_device = "cpu"
+            self.device_label = "CPU"
+            self.execution_provider = "CPUExecutionProvider"
         if self.fail_message is not None:
             raise RuntimeError(self.fail_message)
         return np.zeros((1, 2), dtype=np.float32)
@@ -92,6 +111,19 @@ class BenchmarkWorkerStatsTests(unittest.TestCase):
             requested_backend="cpu", ok=False, error="missing",
         )
         self.assertNotIn("coastal_vision_ms", worker._summarize_backend([failed, result("inland_seg_v7", 20.0)]))
+        fallback_dml = worker.ModelResult(
+            key="fish_det", label="fish", relative_path="x", shape=(1, 3, 384, 640),
+            requested_backend="directml", ok=True, p50_ms=30.0,
+            actual_backend="ort:cpu", device="CPU", fallback_to_cpu=True,
+        )
+        dml_seg = worker.ModelResult(
+            key="inland_seg_v7", label="seg", relative_path="y", shape=(1, 3, 288, 480),
+            requested_backend="directml", ok=True, p50_ms=20.0,
+            actual_backend="ort:dml:0", device="DirectML GPU 0",
+        )
+        dml_summary = worker._summarize_backend([fallback_dml, dml_seg])
+        self.assertNotIn("pond_vision_ms", dml_summary)
+        self.assertIn("inland_v7_ms", dml_summary)
 
 
 class BenchmarkWorkerModelTests(unittest.TestCase):
@@ -197,6 +229,14 @@ class BenchmarkWorkerModelTests(unittest.TestCase):
             redacted = worker._redact_paths(text, root)
             self.assertNotIn(str(root), redacted)
             self.assertIn("./resource/model/demo.onnx", redacted)
+            outside = worker._redact_paths(
+                "failed at 'C:/Program Files/Python/python.exe' or /home/user/model.onnx",
+                root,
+            )
+            self.assertNotIn("Program Files", outside)
+            self.assertNotIn("/home/user", outside)
+            self.assertNotIn("python.exe", outside)
+            self.assertIn("<path>", outside)
 
     def test_fallback_session_reports_cpu_device_label(self) -> None:
         class StaleLabelSession(_FakeSession):
@@ -226,6 +266,109 @@ class BenchmarkWorkerModelTests(unittest.TestCase):
         ) as finder:
             self.assertEqual(worker._find_onnxruntime_library(Path("/tmp/root")), Path("/tmp/ort.so"))
         finder.assert_called_once_with(root=Path("/tmp/root"))
+
+
+class BenchmarkWorkerComparisonTests(unittest.TestCase):
+    def _specs(self) -> tuple[worker.ModelSpec, worker.ModelSpec]:
+        return (
+            worker.ModelSpec("model_a", "模型 A", "resource/model/a.onnx", (1, 3, 16, 16)),
+            worker.ModelSpec("model_b", "模型 B", "resource/model/b.onnx", (1, 3, 16, 16)),
+        )
+
+    def _run(self, modes: dict[str, str]) -> tuple[worker.BenchmarkReport, list[dict[str, object]]]:
+        specs = self._specs()
+        clock = _Clock()
+        captured_env: list[dict[str, object]] = []
+
+        def factory(raw: bytes, **kwargs):
+            is_dml = os.environ.get("MAAPETIT_ORT_DML") == "1"
+            model_id = str(kwargs["model_id"])
+            captured_env.append({
+                "model": model_id,
+                "dml": is_dml,
+                "device": os.environ.get("MAAPETIT_DML_DEVICE_ID"),
+            })
+            if not is_dml:
+                return _FakeSession(clock, run_seconds=0.030)
+            mode = modes[model_id]
+            if mode == "dml":
+                return _FakeSession(
+                    clock, run_seconds=0.010,
+                    backend_device="dml:0", device_label="DirectML GPU 0 - Fake",
+                )
+            if mode == "mid":
+                return _FakeSession(
+                    clock, run_seconds=0.010,
+                    backend_device="dml:0", device_label="DirectML GPU 0 - Fake",
+                    fallback_after=2,
+                )
+            return _FakeSession(clock, run_seconds=0.020)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for spec in specs:
+                path = root / spec.relative_path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"fake onnx bytes")
+            with (
+                patch.object(worker, "MODEL_SPECS", specs),
+                patch.object(worker, "_MODEL_BY_KEY", {spec.key: spec for spec in specs}),
+                patch.object(worker, "_find_onnxruntime_library", return_value=None),
+            ):
+                report = worker.run_benchmark(
+                    root=root,
+                    iterations=3,
+                    warmup=0,
+                    backends=("cpu", "directml"),
+                    dml_device="gpu-id-xyz",
+                    timer=clock,
+                    session_factory=factory,
+                )
+        return report, captured_env
+
+    def test_all_fallback_models_are_not_comparable(self) -> None:
+        report, captured = self._run({"model_a": "cpu", "model_b": "cpu"})
+        dml = report.backends[1]
+        self.assertTrue(all(model.fallback_to_cpu for model in dml.models))
+        self.assertEqual(len(report.comparison), 2)
+        for row in report.comparison:
+            self.assertEqual(row["faster"], "fallback")
+            self.assertIsNone(row["speedup"])
+            self.assertIsNone(row["directml_p50_ms"])
+        dml_env = {item["device"] for item in captured if item["dml"]}
+        self.assertEqual(dml_env, {"gpu-id-xyz"})
+        cpu_env = {item["device"] for item in captured if not item["dml"]}
+        self.assertEqual(cpu_env, {None})
+
+    def test_partial_fallback_only_compares_gpu_models(self) -> None:
+        report, _ = self._run({"model_a": "dml", "model_b": "cpu"})
+        rows = {row["key"]: row for row in report.comparison}
+        self.assertEqual(rows["model_a"]["faster"], "directml")
+        self.assertAlmostEqual(rows["model_a"]["speedup"], 3.0, places=2)
+        self.assertEqual(rows["model_b"]["faster"], "fallback")
+        self.assertIsNone(rows["model_b"]["speedup"])
+        dml_models = {model.key: model for model in report.backends[1].models}
+        self.assertFalse(dml_models["model_a"].fallback_to_cpu)
+        self.assertTrue(dml_models["model_b"].fallback_to_cpu)
+        self.assertIn("以下模型的 DirectML 初始化失败并回退 CPU", " ".join(report.backends[1].warnings))
+
+    def test_mid_timing_fallback_is_marked_not_comparable(self) -> None:
+        report, _ = self._run({"model_a": "mid", "model_b": "dml"})
+        rows = {row["key"]: row for row in report.comparison}
+        dml_models = {model.key: model for model in report.backends[1].models}
+        self.assertTrue(dml_models["model_a"].fallback_to_cpu)
+        self.assertEqual(dml_models["model_a"].actual_backend, "ort:cpu")
+        self.assertEqual(dml_models["model_a"].device, "CPU")
+        self.assertEqual(rows["model_a"]["faster"], "fallback")
+        self.assertIsNone(rows["model_a"]["speedup"])
+        self.assertEqual(rows["model_b"]["faster"], "directml")
+
+    def test_dml_device_is_injected_only_for_directml_backend(self) -> None:
+        report, captured = self._run({"model_a": "dml", "model_b": "dml"})
+        self.assertEqual(report.backends[0].backend, "cpu")
+        self.assertEqual(report.backends[1].backend, "directml")
+        self.assertTrue(all(item["device"] == "gpu-id-xyz" for item in captured if item["dml"]))
+        self.assertTrue(all(item["device"] is None for item in captured if not item["dml"]))
 
 
 if __name__ == "__main__":

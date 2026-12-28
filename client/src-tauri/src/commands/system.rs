@@ -151,11 +151,13 @@ pub async fn run_inference_benchmark(
     backend: Option<String>,
     iterations: Option<u32>,
     warmup: Option<u32>,
+    device: Option<String>,
 ) -> Result<serde_json::Value, String> {
     runtime::benchmark::run_inference_benchmark(runtime::benchmark::InferenceBenchmarkRequest {
         backend,
         iterations,
         warmup,
+        device,
     })
     .await
     .map_err(|error| error.to_string())

@@ -917,6 +917,10 @@ class ManualDevice:
 
 type DmlCacheKey = bool | ManualDevice
 
+# Standalone hosts (for example the inference benchmark worker) can request a
+# manual device by identity without constructing a full task session.
+_ENV_MANUAL_DEVICES: dict[str, ManualDevice] = {}
+
 
 def dml_cache_key(enabled: bool) -> DmlCacheKey:
     """Preserve CPU/auto caches; a manual model belongs only to its task."""
@@ -925,7 +929,17 @@ def dml_cache_key(enabled: bool) -> DmlCacheKey:
     from maapetit.agent.task_control import active_session
 
     task = active_session()
-    return task.directml_device if task and task.directml_device is not None else True
+    if task is not None and task.directml_device is not None:
+        return task.directml_device
+    raw = os.environ.get("MAAPETIT_DML_DEVICE_ID", "").strip()
+    if not raw:
+        return True
+    with _DML_LOCK:
+        token = _ENV_MANUAL_DEVICES.get(raw)
+        if token is None:
+            token = ManualDevice(raw)
+            _ENV_MANUAL_DEVICES[raw] = token
+        return token
 
 
 def _log_device(model_id: str, selection: DmlCacheKey, device: str) -> None:

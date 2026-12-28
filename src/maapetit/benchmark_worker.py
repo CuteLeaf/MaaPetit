@@ -15,6 +15,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import sys
 import time
 from typing import Any
@@ -77,6 +78,7 @@ class ModelResult:
     actual_backend: str = ""
     device: str = ""
     execution_provider: str = ""
+    fallback_to_cpu: bool = False
     error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -90,6 +92,7 @@ class ModelResult:
             "iterations": self.iterations,
             "warmup": self.warmup,
             "load_ms": round(self.load_ms, 3),
+            "fallback_to_cpu": self.fallback_to_cpu,
         }
         if self.ok:
             data.update(
@@ -188,13 +191,21 @@ def grade_pond_vision(p50_ms: float) -> str:
     return POND_SLOW_GRADE
 
 
+_WINDOWS_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\r\n\"'<>|]+")
+_UNC_PATH_RE = re.compile(r"\\\\[^\r\n\"'<>|]+")
+_POSIX_PATH_RE = re.compile(r"(?<![\w.])/[^\r\n\"'<>|]+")
+
+
 def _redact_paths(message: str, root: Path) -> str:
-    """Remove the host checkout/runtime path from messages exposed to clients."""
+    """Remove absolute host paths from messages exposed to clients."""
     text = str(message)
     raw = str(root)
     variants = {raw, raw.replace("\\", "/"), raw.replace("/", "\\")}
     for variant in sorted(filter(None, variants), key=len, reverse=True):
         text = text.replace(variant, ".")
+    text = _WINDOWS_PATH_RE.sub("<path>", text)
+    text = _UNC_PATH_RE.sub("<path>", text)
+    text = _POSIX_PATH_RE.sub("<path>", text)
     return text
 
 
@@ -231,6 +242,7 @@ def benchmark_model(
         actual_backend: str = "",
         device: str = "",
         execution_provider: str = "",
+        fallback_to_cpu: bool = False,
         error: str | None = None,
     ) -> ModelResult:
         return ModelResult(
@@ -252,6 +264,7 @@ def benchmark_model(
             actual_backend=actual_backend,
             device=device,
             execution_provider=execution_provider,
+            fallback_to_cpu=fallback_to_cpu,
             error=error,
         )
 
@@ -303,6 +316,7 @@ def benchmark_model(
         backend_device = str(getattr(session, "backend_device", "unknown") or "unknown")
         actual_backend = f"ort:{backend_device}"
         device = str(getattr(session, "device_label", "") or ("CPU" if backend_device == "cpu" else backend_device))
+        fallback_to_cpu = backend == "directml" and not backend_device.startswith("dml")
         return make_result(
             ok=True,
             load_ms=load_ms,
@@ -315,6 +329,7 @@ def benchmark_model(
             actual_backend=actual_backend,
             device=device,
             execution_provider=str(getattr(session, "execution_provider", "") or ""),
+            fallback_to_cpu=fallback_to_cpu,
         )
     except Exception as error:  # noqa: BLE001 - host reports failures per model
         return make_result(
@@ -334,7 +349,14 @@ def benchmark_model(
 def _summarize_backend(
     results: Sequence[ModelResult],
 ) -> dict[str, Any]:
-    by_key = {result.key: result for result in results if result.ok}
+    def usable(result: ModelResult) -> bool:
+        if not result.ok:
+            return False
+        if result.requested_backend == "directml":
+            return not result.fallback_to_cpu and result.actual_backend.startswith("ort:dml")
+        return True
+
+    by_key = {result.key: result for result in results if usable(result)}
     summary: dict[str, Any] = {}
     fish = by_key.get("fish_det")
     inland = by_key.get("inland_seg_v7")
@@ -378,12 +400,17 @@ def _find_onnxruntime_library(root: Path) -> Path | None:
 
 
 @contextmanager
-def _inference_environment(backend: str):
-    keys = ("MAAPETIT_ORT_DML", "MAAPETIT_MODEL_METRICS")
+def _inference_environment(backend: str, dml_device: str | None = None):
+    keys = ("MAAPETIT_ORT_DML", "MAAPETIT_MODEL_METRICS", "MAAPETIT_DML_DEVICE_ID")
     previous = {key: os.environ.get(key) for key in keys}
     os.environ["MAAPETIT_ORT_DML"] = "1" if backend == "directml" else "0"
     # Benchmark raw model time without attribution/metrics bookkeeping overhead.
     os.environ["MAAPETIT_MODEL_METRICS"] = "0"
+    device = (dml_device or "").strip()
+    if backend == "directml" and device and device.lower() != "auto":
+        os.environ["MAAPETIT_DML_DEVICE_ID"] = device
+    else:
+        os.environ.pop("MAAPETIT_DML_DEVICE_ID", None)
     try:
         yield
     finally:
@@ -445,12 +472,49 @@ def _environment_info(root: Path, dll_path: Path | None) -> dict[str, Any]:
     }
 
 
+def _build_comparison(
+    cpu_models: Sequence[ModelResult], dml_models: Sequence[ModelResult]
+) -> tuple[dict[str, Any], ...]:
+    """Compare only models that ran fully on DirectML for the whole timing."""
+    cpu_map = {result.key: result for result in cpu_models if result.ok}
+    rows: list[dict[str, Any]] = []
+    for result in dml_models:
+        base = cpu_map.get(result.key)
+        if not result.ok or base is None:
+            continue
+        if result.fallback_to_cpu or not result.actual_backend.startswith("ort:dml"):
+            rows.append(
+                {
+                    "key": result.key,
+                    "label": result.label,
+                    "cpu_p50_ms": round(base.p50_ms, 3),
+                    "directml_p50_ms": None,
+                    "speedup": None,
+                    "faster": "fallback",
+                }
+            )
+            continue
+        speedup = base.p50_ms / result.p50_ms if result.p50_ms > 0 else 0.0
+        rows.append(
+            {
+                "key": result.key,
+                "label": result.label,
+                "cpu_p50_ms": round(base.p50_ms, 3),
+                "directml_p50_ms": round(result.p50_ms, 3),
+                "speedup": round(speedup, 3),
+                "faster": "directml" if speedup > 1.05 else ("cpu" if speedup < 0.95 else "similar"),
+            }
+        )
+    return tuple(rows)
+
+
 def run_benchmark(
     *,
     root: Path | None = None,
     iterations: int = DEFAULT_ITERATIONS,
     warmup: int = DEFAULT_WARMUP,
     backends: Sequence[str] = ("cpu",),
+    dml_device: str | None = None,
     dll_path: Path | str | None = None,
     timer: Callable[[], float] = time.perf_counter,
     session_factory: Callable[..., Any] | None = None,
@@ -458,6 +522,9 @@ def run_benchmark(
     resolved_root = (root or app_root()).expanduser().resolve()
     selected = [spec.key for spec in MODEL_SPECS]
     requested_backends = list(backends) or ["cpu"]
+    device = (dml_device or "").strip()
+    if not device or device.lower() == "auto":
+        device = None
 
     resolved_dll: Path | None
     if dll_path is not None:
@@ -470,7 +537,7 @@ def run_benchmark(
     for backend in requested_backends:
         if backend == "directml" and os.name != "nt":
             raise ValueError("DirectML 后端仅支持 Windows")
-        with _inference_environment(backend):
+        with _inference_environment(backend, device):
             results: list[ModelResult] = []
             for key in selected:
                 spec = _MODEL_BY_KEY[key]
@@ -495,26 +562,11 @@ def run_benchmark(
             )
         )
 
-    comparison: list[dict[str, Any]] = []
+    comparison: tuple[dict[str, Any], ...] = ()
     if "cpu" in requested_backends and "directml" in requested_backends:
         cpu = next(report for report in reports if report.backend == "cpu")
         dml = next(report for report in reports if report.backend == "directml")
-        cpu_map = {result.key: result for result in cpu.models if result.ok}
-        for result in dml.models:
-            base = cpu_map.get(result.key)
-            if not result.ok or base is None:
-                continue
-            speedup = base.p50_ms / result.p50_ms if result.p50_ms > 0 else 0.0
-            comparison.append(
-                {
-                    "key": result.key,
-                    "label": result.label,
-                    "cpu_p50_ms": round(base.p50_ms, 3),
-                    "directml_p50_ms": round(result.p50_ms, 3),
-                    "speedup": round(speedup, 3),
-                    "faster": "directml" if speedup > 1.05 else ("cpu" if speedup < 0.95 else "similar"),
-                }
-            )
+        comparison = _build_comparison(cpu.models, dml.models)
 
     return BenchmarkReport(
         environment=_environment_info(resolved_root, resolved_dll),
@@ -522,7 +574,7 @@ def run_benchmark(
         iterations=iterations,
         warmup=warmup,
         selected_models=tuple(selected),
-        comparison=tuple(comparison),
+        comparison=comparison,
         generated_at=datetime.now().astimezone().isoformat(timespec="seconds"),
     )
 
@@ -538,6 +590,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--backend", choices=("cpu", "directml", "both"), default="cpu")
     parser.add_argument("--iterations", type=int, default=DEFAULT_ITERATIONS)
     parser.add_argument("--warmup", type=int, default=DEFAULT_WARMUP)
+    parser.add_argument("--dml-device", default=None)
     try:
         args = parser.parse_args(argv)
     except SystemExit:
@@ -551,6 +604,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             iterations=max(1, min(100, args.iterations)),
             warmup=max(0, min(20, args.warmup)),
             backends=backends,
+            dml_device=args.dml_device,
         )
     except Exception as error:  # noqa: BLE001 - host reports failures to the UI
         message = _redact_paths(f"{type(error).__name__}: {error}", args.root.expanduser().resolve())

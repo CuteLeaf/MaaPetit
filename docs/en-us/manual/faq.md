@@ -50,9 +50,9 @@ Solutions for the most common startup, window capture, simulated input, HDR, fis
 
 To check whether fishing, tree chopping, or dialogue recognition is limited by this machine's compute, open **Settings → Privacy, Data & System → Inference Benchmark** in the app; no game window or task is required:
 
-1. Choose a backend: `CPU`, `DirectML (GPU)`, or `Compare CPU & DirectML` (DirectML is Windows-only).
+1. Choose a backend: `CPU`, `DirectML (GPU)`, or `Compare CPU & DirectML` (DirectML is Windows-only). DirectML tests default to the inference device selected under Settings → Display & Recognition Engine, and you can also switch it in the dropdown on the benchmark page; Auto tries devices in automatic order.
 2. Adjust timed runs and warmup runs as needed, then click **Run benchmark**. The first DirectML session may take tens of seconds to initialize.
-3. Results show initialization time, mean / P50 / P95 / P99 latency, and operations per second for fish detection, line/coastal/chop segmentation, and reticle classification, plus typical pond and coastal vision pass times with a reference grade. The comparison mode also lists each model's speedup and actual device.
+3. Results show initialization time, mean / P50 / P95 / P99 latency, and operations per second for fish detection, line/coastal/chop segmentation, and reticle classification, plus typical pond and coastal vision pass times with a reference grade. The comparison mode computes speedups only for models that stayed on DirectML for the entire run, marks the rest as CPU fallback (not comparable), and shows the actual device.
 
 - The benchmark measures raw model inference only — no screen capture, OpenCV pre/post-processing, OCR, or key/bite waits — so the grade is not equal to in-game catch throughput. Run it once with the game closed and once with the game running to see CPU contention; if DirectML helps some models but hurts others, decide with the comparison measurements.
 - The last result is saved locally and remains visible when you reopen the settings page.
