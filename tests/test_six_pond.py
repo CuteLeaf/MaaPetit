@@ -71,6 +71,105 @@ def test_six_fishing_target_quality_option():
     }
 
 
+def test_six_fishing_min_fish_confidence_option():
+    ui = json.loads((ROOT / "tasks/PondRoute.json").read_bytes())
+    node = json.loads((ROOT / "resource/pipeline/pond_route.json").read_bytes())["MaaPetit_SixFishing"]
+    key = "SixFishing_MinFishConfidence"
+    task = next(t for t in ui["task"] if t["entry"] == "MaaPetit_SixFishing")
+    assert key in task["option"]
+    opt = ui["option"][key]
+    assert opt["advanced"] is True
+    row, = opt["inputs"]
+    assert row["default"] == "0.61"
+    assert node["custom_action_param"]["min_fish_confidence"] == 0.61
+    params = opt["pipeline_override"]["MaaPetit_SixFishing"]["custom_action_param"]
+    assert params == {"min_fish_confidence": "{" + row["name"] + "}"}
+    for value in ("0", "0.00", "0.5", "0.61", "0.99", "1", "1.0", "1.00"):
+        assert re.fullmatch(row["verify"], value), value
+    for value in ("", "-0.1", ".5", "0.611", "1.01", "61", "abc"):
+        assert not re.fullmatch(row["verify"], value), value
+
+
+def test_six_fishing_filters_weak_non_gold_fish_only():
+    from maapetit.agent.coastal.models import FishShadow
+
+    def fish(conf, *, gold=False, cx=320.0):
+        return FishShadow(
+            cx=cx,
+            cy=240.0,
+            area_px=900,
+            peak_contrast=conf,
+            box=(int(cx - 30), 225, 60, 30),
+            dist_to_player=200.0,
+            is_gold=gold,
+            source="ai_fish",
+        )
+
+    session = object.__new__(six.SixFishing)
+    session.min_fish_confidence = 0.61
+    weak = fish(60.9)
+    edge = fish(61.0)
+    strong = fish(80.0)
+    gold = fish(40.0, gold=True)
+    assert session.filter_fish_confidence([weak]) == []
+    assert session.filter_fish_confidence([weak, edge, strong, gold]) == [edge, strong, gold]
+    session.min_fish_confidence = 0.75
+    assert session.filter_fish_confidence([edge, strong]) == [strong]
+    session.min_fish_confidence = 0.0
+    assert session.filter_fish_confidence([weak, edge]) == [weak, edge]
+
+
+def test_six_fishing_reads_min_fish_confidence_param(tmp_path, monkeypatch):
+    session = make_six_fishing(tmp_path, monkeypatch)
+    assert session.min_fish_confidence == 0.61
+    session = make_six_fishing(
+        tmp_path, monkeypatch, params={"min_fish_confidence": "0.75"}
+    )
+    assert session.min_fish_confidence == 0.75
+    session = make_six_fishing(
+        tmp_path, monkeypatch, params={"min_fish_confidence": "bad"}
+    )
+    assert session.min_fish_confidence == 0.61
+
+
+def test_six_fishing_detect_and_hints_filter_confidence(monkeypatch):
+    from maapetit.agent.coastal.models import FishShadow
+
+    def fish(conf, *, gold=False):
+        return FishShadow(
+            cx=320.0,
+            cy=240.0,
+            area_px=900,
+            peak_contrast=conf,
+            box=(290, 225, 60, 30),
+            dist_to_player=200.0,
+            is_gold=gold,
+            source="ai_fish",
+        )
+
+    session = object.__new__(six.SixFishing)
+    session.pond = "A1"
+    session.min_fish_confidence = 0.61
+    session.live_preview = None
+    weak_fish, edge_fish, gold_fish = fish(54.1), fish(61.0), fish(45.0, gold=True)
+    seen = [weak_fish, edge_fish, gold_fish]
+    monkeypatch.setattr(
+        six.PondFishing,
+        "detect",
+        lambda self, frame, water=None, *, escape=False, weak=False: seen,
+    )
+    assert session.detect(object()) == [edge_fish, gold_fish]
+    # Escape/weak-bite rechecks keep every candidate.
+    assert session.detect(object(), escape=True, weak=True) == seen
+    # Edge hints go through the same threshold before becoming cast targets.
+    monkeypatch.setattr(
+        six.PondFishing,
+        "cast_candidates",
+        lambda self, hits, reach: list(hits),
+    )
+    assert session.cast_candidates(seen, None) == [edge_fish, gold_fish]
+
+
 def test_separate_cast_models_and_viewport_keys():
     models = [six.seed_model(calibration.SEED_KEY, n) for n in "123"]
     assert all(models) and len({id(m) for m in models}) == 3
@@ -1332,10 +1431,12 @@ def test_six_recovery_attempts_default_and_bounds():
         assert bool(re.fullmatch(row["verify"], str(value))) == (1 <= value <= 30)
 
 
-def make_six_fishing(tmp_path, monkeypatch):
+def make_six_fishing(tmp_path, monkeypatch, params=None):
     from maapetit.agent.action import pond_fishing as pf
 
     route = make_route(tmp_path)
+    if params:
+        route.params.update(params)
     route.rt.controller = object()
     route.rt.display_profile = None
     route.rt.context = None
