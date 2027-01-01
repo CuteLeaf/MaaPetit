@@ -1618,6 +1618,7 @@ class SixFishing(PairFishing):
         )
 
     def cast_candidates(self, hits, reach):
+        hits = self.filter_fish_confidence(hits)
         water = reach
         now = lake.task_time.monotonic()
         active = [(x, y) for x, y, until in self.skip if until > now]
@@ -1860,17 +1861,18 @@ class SixFishing(PairFishing):
         )
         return fresh
 
+    def keep_fish_confidence(self, peak_contrast: float, is_gold: bool) -> bool:
+        if is_gold:
+            return True
+        return peak_contrast + 1e-6 >= self.min_fish_confidence * 100.0
+
     def filter_fish_confidence(self, fishes):
         """Drop weak non-gold candidates so pond textures cannot trigger casts."""
-        threshold = self.min_fish_confidence * 100.0
         return [
             fish
             for fish in fishes
-            if fish.is_gold or fish.peak_contrast + 1e-6 >= threshold
+            if self.keep_fish_confidence(fish.peak_contrast, fish.is_gold)
         ]
-
-    def cast_candidates(self, hits, reach):
-        return super().cast_candidates(self.filter_fish_confidence(hits), reach)
 
     def detect(self, frame, water=None, *, escape=False, weak=False):
         if not escape and self.live_preview and self.live_preview[0] is frame:

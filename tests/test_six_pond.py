@@ -161,13 +161,94 @@ def test_six_fishing_detect_and_hints_filter_confidence(monkeypatch):
     assert session.detect(object()) == [edge_fish, gold_fish]
     # Escape/weak-bite rechecks keep every candidate.
     assert session.detect(object(), escape=True, weak=True) == seen
-    # Edge hints go through the same threshold before becoming cast targets.
+
+
+def test_six_cast_candidates_filters_without_parent_distance_veto(monkeypatch):
+    from maapetit.agent.coastal.models import FishShadow
+
+    def fish(conf, *, gold=False, cx=320.0, dist=200.0):
+        return FishShadow(
+            cx=cx,
+            cy=240.0,
+            area_px=900,
+            peak_contrast=conf,
+            box=(int(cx - 30), 225, 60, 30),
+            dist_to_player=dist,
+            is_gold=gold,
+            source="ai_fish",
+        )
+
+    weak = fish(54.1)
+    edge = fish(61.0)
+    gold = fish(45.0, gold=True, cx=450.0)
+    # A far fish must remain eligible: SixFishing deliberately bypasses the
+    # parent distance veto used by PondFishing.cast_candidates.
+    far = fish(80.0, cx=500.0, dist=9999.0)
+    session = object.__new__(six.SixFishing)
+    session.pond = "A1"
+    session.min_fish_confidence = 0.61
+    session.quality = "all"
+    session.skip = []
+    session.ready_to_cast = lambda target, water: True
     monkeypatch.setattr(
         six.PondFishing,
         "cast_candidates",
-        lambda self, hits, reach: list(hits),
+        Mock(side_effect=AssertionError("parent cast_candidates must not be used")),
     )
-    assert session.cast_candidates(seen, None) == [edge_fish, gold_fish]
+    result = session.cast_candidates([weak, edge, gold, far], object())
+    assert weak not in result
+    assert edge in result and gold in result and far in result
+
+
+def test_six_marginal_hints_are_filtered_before_count(monkeypatch):
+    from maapetit.agent.action import pond_fishing as pf
+    from maapetit.agent.action import pond_scan
+
+    def hint(conf, *, cx=320.0, gold=False):
+        return NS(
+            cx=cx,
+            cy=240.0,
+            confidence=conf,
+            is_gold=gold,
+            box=(int(cx - 30), 225, 60, 30),
+            area_px=900,
+            dist_to_player=200.0,
+        )
+
+    session = object.__new__(six.SixFishing)
+    session.pond = "A1"
+    session.min_fish_confidence = 0.61
+    session.quality = "all"
+    session.fixed_pond = True
+    session.skip = []
+    session.adapter = NS(generation=1)
+    session.observed_frame = session.observed_water = None
+    session.route = Mock()
+    session.detect = lambda frame, water=None: []
+    session.need_margin = lambda detected, check_margin: True
+    session.in_pond = lambda fishes: list(fishes)
+    session.reach_water = lambda frame, water: water
+    session.ready_to_cast = lambda target, water: True
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    water = np.ones((720, 1280), np.uint8)
+    weak, strong = hint(0.55), hint(0.70, cx=420.0)
+
+    # A 0.53-0.61 marginal hint must not make the pond look non-empty.
+    monkeypatch.setattr(pf, "marginal", lambda *a, **kw: [weak])
+    ready, count = pf.PondFishing.observe_school(
+        session, frame, check_margin=True, water=water
+    )
+    assert ready == [] and count == 0
+    assert not session.route.event.called
+
+    # Mixed hints keep the confident fish and pass it to cast candidates.
+    monkeypatch.setattr(pf, "marginal", lambda *a, **kw: [weak, strong])
+    ready, count = pf.PondFishing.observe_school(
+        session, frame, check_margin=True, water=water
+    )
+    assert count == 1 and len(ready) == 1
+    assert ready[0].peak_contrast == pond_scan.shadow(strong).peak_contrast
+    assert ready[0].source == "edge_hint"
 
 
 def test_separate_cast_models_and_viewport_keys():
